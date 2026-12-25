@@ -1,5 +1,8 @@
-// Việc 4: Hiện hình camera sau lên thẻ <video>, thêm <canvas> trong suốt phía trên.
+// Việc 5: Xin độ phân giải cao nhất máy hỗ trợ, hiện mức thực tế ở bảng gỡ lỗi.
 import './style.css';
+
+const IDEAL_WIDTH = 4096;
+const IDEAL_HEIGHT = 2160;
 
 const app = document.querySelector('#app');
 app.innerHTML = `
@@ -12,6 +15,7 @@ app.innerHTML = `
   <section id="camera-stage" class="camera-stage" hidden>
     <video id="camera-video" class="camera-video" autoplay playsinline muted></video>
     <canvas id="overlay-canvas" class="overlay-canvas"></canvas>
+    <aside id="debug-panel" class="debug-panel" aria-live="polite">Đang đọc thông số...</aside>
   </section>
 `;
 
@@ -21,6 +25,9 @@ const statusEl = document.querySelector('#status');
 const cameraStage = document.querySelector('#camera-stage');
 const videoEl = document.querySelector('#camera-video');
 const canvasEl = document.querySelector('#overlay-canvas');
+const debugPanel = document.querySelector('#debug-panel');
+
+let activeTrack = null;
 
 function setStatus(lines) {
   statusEl.innerHTML = lines.map((line) => `<p>${line}</p>`).join('');
@@ -31,6 +38,28 @@ function resizeOverlayCanvas() {
   const dpr = window.devicePixelRatio || 1;
   canvasEl.width = Math.round(rect.width * dpr);
   canvasEl.height = Math.round(rect.height * dpr);
+}
+
+function updateDebugPanel() {
+  const settings = activeTrack?.getSettings ? activeTrack.getSettings() : {};
+  const caps = activeTrack?.getCapabilities ? activeTrack.getCapabilities() : null;
+
+  const trackRes =
+    settings.width && settings.height ? `${settings.width} × ${settings.height}` : '—';
+  const videoRes =
+    videoEl.videoWidth && videoEl.videoHeight
+      ? `${videoEl.videoWidth} × ${videoEl.videoHeight}`
+      : '—';
+  const fps = settings.frameRate ? `${Math.round(settings.frameRate)} fps` : '—';
+  const maxCaps =
+    caps?.width?.max && caps?.height?.max ? `${caps.width.max} × ${caps.height.max}` : 'N/A';
+
+  debugPanel.innerHTML = [
+    `<div>Yêu cầu: ${IDEAL_WIDTH} × ${IDEAL_HEIGHT} (ideal)</div>`,
+    `<div>Track thực tế: <strong>${trackRes}</strong> (${fps})</div>`,
+    `<div>Video element: ${videoRes}</div>`,
+    `<div>Max hỗ trợ: ${maxCaps}</div>`,
+  ].join('');
 }
 
 async function requestSensorPermission() {
@@ -55,12 +84,20 @@ async function startCamera() {
     throw new Error('Trình duyệt không hỗ trợ camera');
   }
   const stream = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode: 'environment' },
+    video: {
+      facingMode: 'environment',
+      width: { ideal: IDEAL_WIDTH },
+      height: { ideal: IDEAL_HEIGHT },
+    },
     audio: false,
   });
+  activeTrack = stream.getVideoTracks()[0] || null;
   videoEl.srcObject = stream;
   await videoEl.play();
 }
+
+videoEl.addEventListener('loadedmetadata', updateDebugPanel);
+videoEl.addEventListener('resize', updateDebugPanel);
 
 startBtn.addEventListener('click', async () => {
   startBtn.disabled = true;
@@ -84,10 +121,12 @@ startBtn.addEventListener('click', async () => {
   startScreen.hidden = true;
   cameraStage.hidden = false;
   resizeOverlayCanvas();
+  updateDebugPanel();
 });
 
 window.addEventListener('resize', () => {
   if (!cameraStage.hidden) {
     resizeOverlayCanvas();
+    updateDebugPanel();
   }
 });

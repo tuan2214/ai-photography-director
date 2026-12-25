@@ -92,3 +92,17 @@ body {
   height: 100%;
   pointer-events: none;
 }
+
+.debug-panel {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  padding: 8px 12px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #f9fafb;
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  pointer-events: none;
+}
