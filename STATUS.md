@@ -6,8 +6,8 @@ Cập nhật lần cuối: `2026-12-25`
 | --- | --- | --- | --- |
 | Việc 1 | Tạo dự án Vite với JavaScript thuần, không framework | **Đã xong** | Chưa kiểm tra trên máy Windows cục bộ |
 | Việc 2 | Đưa lên Cloudflare Pages để có HTTPS | **Đã xong** | https://ai-photography-director.pages.dev |
-| Việc 3 | Màn hình đầu có nút "Bắt đầu", xin quyền camera & cảm biến | Chờ thực hiện | Bước tiếp theo |
-| Việc 4 | Hiện camera sau lên thẻ `video`, thêm `canvas` trong suốt phía trên | Chưa bắt đầu | |
+| Việc 3 | Màn hình đầu có nút "Bắt đầu", xin quyền camera & cảm biến | **Đã xong** | Chờ kiểm tra trên Safari iPhone |
+| Việc 4 | Hiện camera sau lên thẻ `video`, thêm `canvas` trong suốt phía trên | Chờ thực hiện | Bước tiếp theo |
 | Việc 5 | Xin độ phân giải cao nhất, hiện mức thực tế ở bảng gỡ lỗi | Chưa bắt đầu | |
 | Việc 6 | Đọc cảm biến nghiêng (IMU), vẽ đường chân trời xanh khi thẳng | Chưa bắt đầu | |
 | Việc 7 | Vòng lặp khung hình: vẽ mỗi khung, phân tích nặng 5–10 lần/giây | Chưa bắt đầu | |
