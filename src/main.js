@@ -475,11 +475,12 @@ async function captureCleanBlob() {
   }
   offCtx.drawImage(videoEl, 0, 0, vw, vh);
 
+  const jpegQuality = config?.camera?.jpegQuality ?? 0.85;
   const blob = await new Promise((resolve, reject) => {
     off.toBlob(
       (b) => (b ? resolve(b) : reject(new Error('Không tạo được ảnh JPEG'))),
       'image/jpeg',
-      0.95
+      jpegQuality
     );
   });
   return { blob, method: `video ${vw}×${vh}` };
