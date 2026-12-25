@@ -8,7 +8,6 @@ const BT601_R = 0.299;
 const BT601_G = 0.587;
 const BT601_B = 0.114;
 const RAD_TO_DEG = 180 / Math.PI;
-const MAX_CANDIDATE_LINE_ANGLE_DEG = 60;
 
 /**
  * Clamp value to [min, max].
@@ -76,10 +75,11 @@ function fitLineOLS(points) {
  * luma gradients and deterministic pairwise consensus line fitting (RANSAC-lite).
  *
  * @param {{ width: number, height: number, data: ArrayLike<number> } | null} imageData
- * @param {Record<string, number>} geometryConfig
+ * @param {Record<string, any>} geometryConfig
+ * @param {number} [aspectPxOverride] - Optional physical crop height / width ratio when buffer is stretched.
  * @returns {{ horizonDeg: number, horizonYNorm: number | null, confidence: number, spanRatio: number }}
  */
-export function estimateVisualHorizon(imageData, geometryConfig) {
+export function estimateVisualHorizon(imageData, geometryConfig, aspectPxOverride) {
   if (!geometryConfig || typeof geometryConfig !== 'object') {
     throw new TypeError('geometryConfig is required');
   }
@@ -100,14 +100,15 @@ export function estimateVisualHorizon(imageData, geometryConfig) {
     return { horizonDeg: 0, horizonYNorm: null, confidence: 0, spanRatio: 0 };
   }
 
-  const edgeGradMin = geometryConfig.visualEdgeGradMin;
+  const gc = geometryConfig;
+  const edgeGradMin = gc.visualEdgeGradMin;
   const luma = toLumaBuffer(imageData);
 
-  const numCols = Math.min(24, Math.max(8, Math.floor(width / 6)));
+  const numCols = Math.min(gc.numColsMax, Math.max(gc.numColsMin, Math.floor(width / gc.numColsDiv)));
   const stripWidth = width / numCols;
-  const halfWin = Math.max(2, Math.floor(height * 0.03));
-  const yStart = Math.max(halfWin + 1, Math.floor(height * 0.08));
-  const yEnd = Math.min(height - halfWin - 1, Math.floor(height * 0.92));
+  const halfWin = Math.max(gc.windowMinPx, Math.floor(height * gc.windowHeightRatio));
+  const yStart = Math.max(halfWin + 1, Math.floor(height * gc.marginTopRatio));
+  const yEnd = Math.min(height - halfWin - 1, Math.floor(height * gc.marginBottomRatio));
 
   if (yEnd <= yStart) {
     return { horizonDeg: 0, horizonYNorm: null, confidence: 0, spanRatio: 0 };
@@ -165,8 +166,11 @@ export function estimateVisualHorizon(imageData, geometryConfig) {
     return { horizonDeg: 0, horizonYNorm: null, confidence: 0, spanRatio: 0 };
   }
 
-  const inlierTolY = Math.max(2.5 / height, 0.035);
-  const aspectPx = height / width;
+  const inlierTolY = Math.max(gc.inlierTolPx / height, gc.inlierTolYMin);
+  const aspectPx =
+    typeof aspectPxOverride === 'number' && Number.isFinite(aspectPxOverride) && aspectPxOverride > 0
+      ? aspectPxOverride
+      : height / width;
 
   let bestInliers = [];
   let bestScore = -1;
@@ -177,11 +181,11 @@ export function estimateVisualHorizon(imageData, geometryConfig) {
       const b = candidates[j];
       if (a.sign !== b.sign) continue;
       const dx = b.xNorm - a.xNorm;
-      if (Math.abs(dx) < 0.1) continue;
+      if (Math.abs(dx) < gc.minPairSpanX) continue;
 
       const slopeNorm = (b.yNorm - a.yNorm) / dx;
       const angleDeg = Math.atan(slopeNorm * aspectPx) * RAD_TO_DEG;
-      if (Math.abs(angleDeg) > MAX_CANDIDATE_LINE_ANGLE_DEG) continue;
+      if (Math.abs(angleDeg) > gc.maxCandidateLineAngleDeg) continue;
 
       const inliers = [];
       let strengthSum = 0;
@@ -195,7 +199,7 @@ export function estimateVisualHorizon(imageData, geometryConfig) {
         }
       }
 
-      const score = inliers.length * 1000 + strengthSum;
+      const score = inliers.length * gc.inlierScoreWeight + strengthSum;
       if (score > bestScore) {
         bestScore = score;
         bestInliers = inliers;
@@ -228,11 +232,20 @@ export function estimateVisualHorizon(imageData, geometryConfig) {
   const spanRatio = clamp(inlierCount / numCols, 0, 1);
   const consistency = clamp(inlierCount / candidates.length, 0, 1);
   const meanStrength = strengthSum / inlierCount;
-  const strengthRatio = clamp(meanStrength / Math.max(edgeGradMin * 2, 1e-6), 0, 1);
+  const strengthRatio = clamp(
+    meanStrength / Math.max(edgeGradMin * gc.strengthSaturationMult, 1e-6),
+    0,
+    1
+  );
   const meanResidual = residualSum / inlierCount;
   const fitQuality = clamp(1 - meanResidual / inlierTolY, 0, 1);
 
-  const confidence = clamp(0.45 * consistency + 0.35 * strengthRatio + 0.2 * fitQuality, 0, 1);
+  const cw = gc.confidenceWeights;
+  const confidence = clamp(
+    cw.consistency * consistency + cw.strength * strengthRatio + cw.fitQuality * fitQuality,
+    0,
+    1
+  );
 
   return {
     horizonDeg,
@@ -320,7 +333,8 @@ export class GeometryTracker {
    * @param {{
    *   imageData?: { width: number, height: number, data: ArrayLike<number> } | null,
    *   imuState?: { rollDeg?: number, smoothRollDeg?: number, rawRollDeg?: number, shakeScore?: number },
-   *   timestampMs: number
+   *   timestampMs: number,
+   *   aspectPx?: number
    * }} params
    * @returns {{
    *   horizonDeg: number,
@@ -331,7 +345,7 @@ export class GeometryTracker {
    *   steadyDurationMs: number
    * }}
    */
-  update({ imageData = null, imuState = {}, timestampMs }) {
+  update({ imageData = null, imuState = {}, timestampMs, aspectPx }) {
     const nowMs = Number.isFinite(timestampMs) ? timestampMs : 0;
 
     let imuRollDeg = 0;
@@ -343,7 +357,9 @@ export class GeometryTracker {
       imuRollDeg = imuState.rawRollDeg;
     }
 
-    const visual = imageData ? estimateVisualHorizon(imageData, this.geometryConfig) : null;
+    const visual = imageData
+      ? estimateVisualHorizon(imageData, this.geometryConfig, aspectPx)
+      : null;
     const selected = selectHorizon({ visual, imuRollDeg, geometryConfig: this.geometryConfig });
 
     const shakeScore = Number.isFinite(imuState?.shakeScore) ? imuState.shakeScore : 0;

@@ -53,7 +53,7 @@ let lastCaptureNote = '';
 let lastErrorNote = '';
 
 function setStatus(lines) {
-  statusEl.innerHTML = lines.map((line) => `<p>${line}</p>`).join('');
+  statusEl.innerHTML = lines.map((line) => `<p>${escapeHtml(line)}</p>`).join('');
 }
 
 function resizeOverlayCanvas() {

@@ -26,9 +26,11 @@ function clamp(value, min, max) {
  * Derive normalized locked anchor `{ cx, cy, scaleRef }` from detected subject.
  * Falls back to frame center when no primary box is present.
  * @param {Record<string, any>} perception
+ * @param {Record<string, any> | null} frameMeta
+ * @param {{ minAnchorScaleRef: number, defaultScaleRef: number }} options
  * @returns {{ cx: number, cy: number, scaleRef: number }}
  */
-function computeAnchorNorm(perception) {
+function computeAnchorNorm(perception, frameMeta, { minAnchorScaleRef, defaultScaleRef }) {
   const box = perception?.subjects?.primaryBoxNorm;
   if (
     box &&
@@ -43,17 +45,21 @@ function computeAnchorNorm(perception) {
     const cy = clamp(box.y + box.h / 2, 0, 1);
     const ls = perception?.subjects?.landmarks2D?.left_shoulder;
     const rs = perception?.subjects?.landmarks2D?.right_shoulder;
+    const aw = frameMeta?.analysisSize?.width;
+    const ah = frameMeta?.analysisSize?.height;
+    const aspectRatio =
+      Number.isFinite(aw) && Number.isFinite(ah) && aw > 0 && ah > 0 ? aw / ah : 1;
     let scaleRef = box.w;
     if (ls && rs && Number.isFinite(ls.x) && Number.isFinite(rs.x) && Number.isFinite(ls.y) && Number.isFinite(rs.y)) {
-      const shoulderSpan = Math.hypot(ls.x - rs.x, ls.y - rs.y);
+      const shoulderSpan = Math.hypot(ls.x - rs.x, (ls.y - rs.y) / aspectRatio);
       if (shoulderSpan > 0) {
-        scaleRef = clamp(shoulderSpan, 0.01, 1);
+        scaleRef = clamp(shoulderSpan, minAnchorScaleRef, 1);
       }
     }
-    return { cx, cy, scaleRef: clamp(scaleRef, 0.01, 1) };
+    return { cx, cy, scaleRef: clamp(scaleRef, minAnchorScaleRef, 1) };
   }
 
-  return { cx: 0.5, cy: 0.5, scaleRef: 0.25 };
+  return { cx: 0.5, cy: 0.5, scaleRef: clamp(defaultScaleRef, minAnchorScaleRef, 1) };
 }
 
 /**
@@ -69,14 +75,16 @@ function cloneAnchor(anchor) {
  */
 export class StateLockController {
   /**
-   * @param {{ scoring: Record<string, any>, imu: Record<string, any> }} config
+   * @param {{ scoring: Record<string, any>, imu: Record<string, any>, pose: Record<string, any> }} config
    */
   constructor(config) {
-    if (!config || !config.scoring || !config.scoring.stateLock || !config.imu) {
-      throw new TypeError('config with scoring.stateLock and imu sections is required');
+    if (!config || !config.scoring || !config.scoring.stateLock || !config.imu || !config.pose) {
+      throw new TypeError('config with scoring.stateLock, imu, and pose sections is required');
     }
     this.toleranceMultiplier = config.scoring.stateLock.toleranceMultiplier;
     this.poseLockHoldMs = config.scoring.stateLock.poseLockHoldMs;
+    this.minAnchorScaleRef = config.scoring.stateLock.minAnchorScaleRef;
+    this.defaultScaleRef = config.pose.referenceShoulderWidthNorm;
     this.horizonGoodDeg = config.scoring.horizonGoodDeg;
     this.horizonZeroDeg = config.scoring.horizonZeroDeg;
     this.readyScoreThreshold = config.scoring.readyScoreThreshold;
@@ -110,7 +118,10 @@ export class StateLockController {
   _enterPoseGuidance(perception, frameMeta) {
     this.phase = 'POSE_GUIDANCE';
     this.isLocked = true;
-    this.lockedAnchorNorm = computeAnchorNorm(perception);
+    this.lockedAnchorNorm = computeAnchorNorm(perception, frameMeta, {
+      minAnchorScaleRef: this.minAnchorScaleRef,
+      defaultScaleRef: this.defaultScaleRef,
+    });
     this.lockedHorizonDeg = Number.isFinite(perception?.geometry?.horizonDeg)
       ? perception.geometry.horizonDeg
       : 0;

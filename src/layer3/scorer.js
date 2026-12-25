@@ -90,7 +90,7 @@ function scoreLightingBaseline(perception, config, options = {}) {
       ? clamp((frameMean - lc.frameBrightMeanMax) / Math.max(255 - lc.frameBrightMeanMax, 1e-6), 0, 1)
       : 0;
 
-  // Gentle backlight penalty (scaled so blown-out faces always outrank backlight)
+  // Gentle backlight penalty (scaled via config so blown-out faces always outrank backlight)
   // and completely suppressed when `acceptBacklight` is true.
   const backlitNorm = options.acceptBacklight
     ? 0
@@ -99,7 +99,7 @@ function scoreLightingBaseline(perception, config, options = {}) {
           Math.max(lc.backlitDiffBad - lc.backlitDiffWarn, 1e-6),
         0,
         1
-      ) * 0.65;
+      ) * lc.backlightPenaltyScale;
 
   const faceBlownNorm = l.isFaceBlownOut ? 1.0 : 0.0;
   const faceDarkNorm =
@@ -145,8 +145,10 @@ function scoreFramingBaseline(perception, config, modeId) {
     const d = Math.abs(cx - t);
     if (d < minDist) minDist = d;
   }
-  if (minDist <= tol * 0.5) return 1.0;
-  return clamp(1 - (minDist - tol * 0.5) / Math.max(tol, 1e-6), 0, 1);
+  const deadZoneRatio = modeCfg?.framingDeadZoneRatio ?? config.modes?.general?.framingDeadZoneRatio;
+  const deadZone = tol * deadZoneRatio;
+  if (minDist <= deadZone) return 1.0;
+  return clamp(1 - (minDist - deadZone) / Math.max(tol, 1e-6), 0, 1);
 }
 
 /**

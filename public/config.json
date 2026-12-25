@@ -9,7 +9,8 @@
     "defaultFacingMode": "environment",
     "zoomLevels": [1, 2],
     "jpegQuality": 0.85,
-    "enableWakeLock": true
+    "enableWakeLock": true,
+    "aspectMatchEpsilon": 0.01
   },
   "horizon": {
     "levelEnterDeg": 1.2,
@@ -51,10 +52,10 @@
     "centerMarginRatio": 0.25,
     "backlitDiffWarn": 35,
     "backlitDiffBad": 70,
+    "backlightPenaltyScale": 0.65,
     "faceBlownOutLuma": 235,
     "faceBlownOutOverPct": 20.0,
     "faceBlownOutContrastMin": 18,
-    "faceIdealMean": 135,
     "faceDarkMeanMin": 70,
     "shadowLumaThreshold": 50,
     "centerShadowWarnPct": 35.0,
@@ -66,6 +67,24 @@
     "visualMinConfidence": 0.65,
     "visualEdgeGradMin": 22,
     "visualMaxAbsRollDeg": 25,
+    "maxCandidateLineAngleDeg": 60,
+    "numColsMin": 8,
+    "numColsMax": 24,
+    "numColsDiv": 6,
+    "windowMinPx": 2,
+    "windowHeightRatio": 0.03,
+    "marginTopRatio": 0.08,
+    "marginBottomRatio": 0.92,
+    "inlierTolPx": 2.5,
+    "inlierTolYMin": 0.035,
+    "minPairSpanX": 0.1,
+    "inlierScoreWeight": 1000,
+    "strengthSaturationMult": 2,
+    "confidenceWeights": {
+      "consistency": 0.45,
+      "strength": 0.35,
+      "fitQuality": 0.2
+    },
     "smoothingAlpha": 0.2
   },
   "subjects": {
@@ -90,6 +109,9 @@
     "eyeClosedBlendshapeMin": 0.65,
     "headTurnYawRatioMax": 0.38,
     "faceOccludedMinVisibility": 0.45,
+    "faceBoxFallbackHeightRatio": 0.6,
+    "faceBoxFallbackPadXRatio": 0.15,
+    "faceBoxFallbackPadYRatio": 0.5,
     "smoothingAlpha": 0.25
   },
   "scoring": {
@@ -109,13 +131,15 @@
     },
     "stateLock": {
       "toleranceMultiplier": 1.8,
-      "poseLockHoldMs": 2500
+      "poseLockHoldMs": 2500,
+      "minAnchorScaleRef": 0.01
     }
   },
   "modes": {
     "general": {
       "thirdTargets": [0.3333, 0.6667],
-      "framingTolerance": 0.18
+      "framingTolerance": 0.18,
+      "framingDeadZoneRatio": 0.5
     },
     "portrait": {
       "headroomTarget": 0.10,
@@ -123,13 +147,15 @@
       "headroomMax": 0.25,
       "thirdTargets": [0.3333, 0.5, 0.6667],
       "framingTolerance": 0.16,
+      "framingDeadZoneRatio": 0.5,
       "jointCutPenaltyPerJoint": 0.25,
       "faceIssuePenalty": 0.45
     },
     "landscape": {
       "horizonThirdTargets": [0.3333, 0.6667],
       "horizonThirdTolerance": 0.10,
-      "defaultHorizonYNorm": 0.5,
+      "horizonDeadZoneRatio": 0.5,
+      "horizonFalloffMult": 1.5,
       "skyGroundContrastDiffMin": 10
     },
     "food": {
@@ -140,7 +166,8 @@
       "pitchToleranceDeg": 15,
       "centerTargetX": 0.5,
       "centerTargetY": 0.5,
-      "centerTolerance": 0.15
+      "centerTolerance": 0.15,
+      "centerDeadZoneRatio": 0.5
     }
   },
   "pose": {
@@ -151,6 +178,7 @@
     "referenceBodyHeightNorm": 0.72,
     "minScale": 0.4,
     "maxScale": 2.0,
+    "nominalShoulderTorsoRatio": 0.78,
     "handheldIgnoreSegments": ["seg-left-arm", "seg-right-arm"]
   }
 }

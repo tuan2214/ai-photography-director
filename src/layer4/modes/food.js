@@ -90,7 +90,7 @@ function scoreLighting(perception, config, options = {}) {
           Math.max(lc.backlitDiffBad - lc.backlitDiffWarn, 1e-6),
         0,
         1
-      );
+      ) * lc.backlightPenaltyScale;
   const centerShadowPct = l.bands?.centerShadowPct ?? 0;
   const centerShadowPenalty =
     centerShadowPct > lc.centerShadowWarnPct
@@ -118,15 +118,16 @@ function scoreFraming(perception, config) {
   const box = perception?.subjects?.primaryBoxNorm;
   if (!box || !Number.isFinite(box.x) || !Number.isFinite(box.y)) return 1;
 
-  const { centerTargetX, centerTargetY, centerTolerance } = config.modes.food;
+  const { centerTargetX, centerTargetY, centerTolerance, centerDeadZoneRatio } = config.modes.food;
   if (!Number.isFinite(centerTolerance) || centerTolerance <= 0) return 1;
 
   const cx = box.x + (Number.isFinite(box.w) ? box.w / 2 : 0);
   const cy = box.y + (Number.isFinite(box.h) ? box.h / 2 : 0);
   const dist = Math.hypot(cx - centerTargetX, cy - centerTargetY);
 
-  if (dist <= centerTolerance * 0.5) return 1;
-  return clamp(1 - (dist - centerTolerance * 0.5) / Math.max(centerTolerance, 1e-6), 0, 1);
+  const deadZone = centerTolerance * centerDeadZoneRatio;
+  if (dist <= deadZone) return 1;
+  return clamp(1 - (dist - deadZone) / Math.max(centerTolerance, 1e-6), 0, 1);
 }
 
 function lightingGuidance(perception, config, options, priority) {

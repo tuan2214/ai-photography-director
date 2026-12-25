@@ -828,6 +828,9 @@ export function validateConfig(obj) {
     if (typeof c.enableWakeLock !== 'boolean') {
       errors.push('camera.enableWakeLock must be a boolean');
     }
+    if (!isFiniteNumber(c.aspectMatchEpsilon) || c.aspectMatchEpsilon < 0) {
+      errors.push('camera.aspectMatchEpsilon must be a finite number >= 0');
+    }
   } else if ('camera' in obj) {
     errors.push('camera must be an object');
   }
@@ -924,10 +927,83 @@ export function validateConfig(obj) {
     }
   }
 
-  if ('lighting' in obj && !isPlainObject(obj.lighting)) {
+  if (isPlainObject(obj.lighting)) {
+    const l = obj.lighting;
+    if (!isFiniteNumber(l.backlightPenaltyScale) || l.backlightPenaltyScale <= 0 || l.backlightPenaltyScale > 1) {
+      errors.push('lighting.backlightPenaltyScale must be in (0, 1]');
+    }
+  } else if ('lighting' in obj) {
     errors.push('lighting must be an object');
   }
-  if ('geometry' in obj && !isPlainObject(obj.geometry)) {
+
+  if (isPlainObject(obj.geometry)) {
+    const g = obj.geometry;
+    if (!isFiniteNumber(g.maxCandidateLineAngleDeg) || g.maxCandidateLineAngleDeg <= 0) {
+      errors.push('geometry.maxCandidateLineAngleDeg must be a finite number > 0');
+    }
+    if (!Number.isInteger(g.numColsMin) || g.numColsMin < 2) {
+      errors.push('geometry.numColsMin must be an integer >= 2');
+    }
+    if (
+      !Number.isInteger(g.numColsMax) ||
+      (Number.isInteger(g.numColsMin) && g.numColsMax < g.numColsMin)
+    ) {
+      errors.push('geometry.numColsMax must be an integer >= geometry.numColsMin');
+    }
+    if (!isFiniteNumber(g.numColsDiv) || g.numColsDiv <= 0) {
+      errors.push('geometry.numColsDiv must be a finite number > 0');
+    }
+    if (!Number.isInteger(g.windowMinPx) || g.windowMinPx < 1) {
+      errors.push('geometry.windowMinPx must be an integer >= 1');
+    }
+    if (!isFiniteNumber(g.windowHeightRatio) || g.windowHeightRatio <= 0 || g.windowHeightRatio >= 0.5) {
+      errors.push('geometry.windowHeightRatio must be in (0, 0.5)');
+    }
+    if (!isFiniteNumber(g.marginTopRatio) || g.marginTopRatio < 0 || g.marginTopRatio >= 1) {
+      errors.push('geometry.marginTopRatio must be in [0, 1)');
+    }
+    if (
+      !isFiniteNumber(g.marginBottomRatio) ||
+      g.marginBottomRatio > 1 ||
+      (isFiniteNumber(g.marginTopRatio) && g.marginBottomRatio <= g.marginTopRatio)
+    ) {
+      errors.push('geometry.marginBottomRatio must be in (geometry.marginTopRatio, 1]');
+    }
+    if (!isFiniteNumber(g.inlierTolPx) || g.inlierTolPx <= 0) {
+      errors.push('geometry.inlierTolPx must be a finite number > 0');
+    }
+    if (!isFiniteNumber(g.inlierTolYMin) || g.inlierTolYMin <= 0) {
+      errors.push('geometry.inlierTolYMin must be a finite number > 0');
+    }
+    if (!isFiniteNumber(g.minPairSpanX) || g.minPairSpanX <= 0 || g.minPairSpanX >= 1) {
+      errors.push('geometry.minPairSpanX must be in (0, 1)');
+    }
+    if (!isFiniteNumber(g.inlierScoreWeight) || g.inlierScoreWeight <= 0) {
+      errors.push('geometry.inlierScoreWeight must be a finite number > 0');
+    }
+    if (!isFiniteNumber(g.strengthSaturationMult) || g.strengthSaturationMult <= 0) {
+      errors.push('geometry.strengthSaturationMult must be a finite number > 0');
+    }
+    if (!isPlainObject(g.confidenceWeights)) {
+      errors.push('geometry.confidenceWeights must be an object');
+    } else {
+      const cw = g.confidenceWeights;
+      const cwKeys = ['consistency', 'strength', 'fitQuality'];
+      let sum = 0;
+      let allValid = true;
+      for (const k of cwKeys) {
+        if (!isFiniteNumber(cw[k]) || cw[k] < 0) {
+          errors.push(`geometry.confidenceWeights.${k} must be a finite number >= 0`);
+          allValid = false;
+        } else {
+          sum += cw[k];
+        }
+      }
+      if (allValid && sum <= 0) {
+        errors.push('geometry.confidenceWeights sum must be > 0');
+      }
+    }
+  } else if ('geometry' in obj) {
     errors.push('geometry must be an object');
   }
 
@@ -935,6 +1011,15 @@ export function validateConfig(obj) {
     for (const k of ['wasmBaseUrl', 'poseModelUrl', 'faceModelUrl']) {
       if (!isNonEmptyString(obj.subjects[k])) {
         errors.push(`subjects.${k} must be a non-empty string`);
+      }
+    }
+    for (const k of [
+      'faceBoxFallbackHeightRatio',
+      'faceBoxFallbackPadXRatio',
+      'faceBoxFallbackPadYRatio',
+    ]) {
+      if (!isFiniteNumber(obj.subjects[k]) || obj.subjects[k] < 0) {
+        errors.push(`subjects.${k} must be a finite number >= 0`);
       }
     }
   } else if ('subjects' in obj) {
@@ -975,6 +1060,13 @@ export function validateConfig(obj) {
       if (!isFiniteNumber(sc.stateLock.poseLockHoldMs) || sc.stateLock.poseLockHoldMs < 0) {
         errors.push('scoring.stateLock.poseLockHoldMs must be >= 0');
       }
+      if (
+        !isFiniteNumber(sc.stateLock.minAnchorScaleRef) ||
+        sc.stateLock.minAnchorScaleRef <= 0 ||
+        sc.stateLock.minAnchorScaleRef > 1
+      ) {
+        errors.push('scoring.stateLock.minAnchorScaleRef must be in (0, 1]');
+      }
     }
   } else if ('scoring' in obj) {
     errors.push('scoring must be an object');
@@ -985,6 +1077,41 @@ export function validateConfig(obj) {
       if (!isPlainObject(obj.modes[mode])) {
         errors.push(`modes.${mode} must be an object`);
       }
+    }
+    if (
+      isPlainObject(obj.modes.general) &&
+      (!isFiniteNumber(obj.modes.general.framingDeadZoneRatio) ||
+        obj.modes.general.framingDeadZoneRatio < 0)
+    ) {
+      errors.push('modes.general.framingDeadZoneRatio must be a finite number >= 0');
+    }
+    if (
+      isPlainObject(obj.modes.portrait) &&
+      (!isFiniteNumber(obj.modes.portrait.framingDeadZoneRatio) ||
+        obj.modes.portrait.framingDeadZoneRatio < 0)
+    ) {
+      errors.push('modes.portrait.framingDeadZoneRatio must be a finite number >= 0');
+    }
+    if (isPlainObject(obj.modes.landscape)) {
+      if (
+        !isFiniteNumber(obj.modes.landscape.horizonDeadZoneRatio) ||
+        obj.modes.landscape.horizonDeadZoneRatio < 0
+      ) {
+        errors.push('modes.landscape.horizonDeadZoneRatio must be a finite number >= 0');
+      }
+      if (
+        !isFiniteNumber(obj.modes.landscape.horizonFalloffMult) ||
+        obj.modes.landscape.horizonFalloffMult <= 0
+      ) {
+        errors.push('modes.landscape.horizonFalloffMult must be a finite number > 0');
+      }
+    }
+    if (
+      isPlainObject(obj.modes.food) &&
+      (!isFiniteNumber(obj.modes.food.centerDeadZoneRatio) ||
+        obj.modes.food.centerDeadZoneRatio < 0)
+    ) {
+      errors.push('modes.food.centerDeadZoneRatio must be a finite number >= 0');
     }
   } else if ('modes' in obj) {
     errors.push('modes must be an object');
@@ -1000,6 +1127,9 @@ export function validateConfig(obj) {
     }
     if (!isFiniteNumber(p.maxScale) || (isFiniteNumber(p.minScale) && p.maxScale < p.minScale)) {
       errors.push('pose.maxScale must be >= pose.minScale');
+    }
+    if (!isFiniteNumber(p.nominalShoulderTorsoRatio) || p.nominalShoulderTorsoRatio <= 0) {
+      errors.push('pose.nominalShoulderTorsoRatio must be a finite number > 0');
     }
   } else if ('pose' in obj) {
     errors.push('pose must be an object');

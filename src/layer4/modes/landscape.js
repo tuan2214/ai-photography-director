@@ -56,7 +56,7 @@ function scoreLighting(perception, config, options = {}) {
           Math.max(lc.backlitDiffBad - lc.backlitDiffWarn, 1e-6),
         0,
         1
-      );
+      ) * lc.backlightPenaltyScale;
 
   const penalty = Math.max(
     overPenalty,
@@ -74,9 +74,7 @@ function evaluateLandscapeFramingParts(perception, config) {
   const lc = config.lighting;
   const targets = Array.isArray(lm.horizonThirdTargets) ? lm.horizonThirdTargets : [];
   const tol = lm.horizonThirdTolerance;
-  const yNorm = Number.isFinite(perception?.geometry?.horizonYNorm)
-    ? perception.geometry.horizonYNorm
-    : lm.defaultHorizonYNorm;
+  const yNorm = perception?.geometry?.horizonYNorm;
 
   let placementScore = 1;
   if (targets.length > 0 && Number.isFinite(tol) && tol > 0 && Number.isFinite(yNorm)) {
@@ -85,9 +83,11 @@ function evaluateLandscapeFramingParts(perception, config) {
       const d = Math.abs(yNorm - t);
       if (d < minDist) minDist = d;
     }
-    const deadZone = tol * 0.5;
+    const deadZone = tol * lm.horizonDeadZoneRatio;
     placementScore =
-      minDist <= deadZone ? 1 : clamp(1 - (minDist - deadZone) / Math.max(tol * 1.5, 1e-6), 0, 1);
+      minDist <= deadZone
+        ? 1
+        : clamp(1 - (minDist - deadZone) / Math.max(tol * lm.horizonFalloffMult, 1e-6), 0, 1);
   }
 
   const bands = perception?.lighting?.bands;

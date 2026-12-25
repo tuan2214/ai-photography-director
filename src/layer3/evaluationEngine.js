@@ -23,6 +23,7 @@ export class EvaluationEngine {
     this.guidanceSelector = new GuidanceSelector(config);
     this.stateLock = new StateLockController(config);
     this.lastResetSeq = null;
+    this.lastMode = null;
   }
 
   /** Reset guidance timer and state lock lifecycle. */
@@ -30,6 +31,7 @@ export class EvaluationEngine {
     this.guidanceSelector.reset();
     this.stateLock.reset();
     this.lastResetSeq = null;
+    this.lastMode = null;
   }
 
   /**
@@ -53,10 +55,15 @@ export class EvaluationEngine {
    */
   evaluate({ perception, frameMeta = null, modeSpec = null, options = {} }) {
     const cameraResetSeq = frameMeta?.cameraResetSeq ?? 0;
-    if (this.lastResetSeq !== null && cameraResetSeq !== this.lastResetSeq) {
+    const mode = modeSpec?.id || this.config.scoring.defaultMode;
+    if (
+      (this.lastResetSeq !== null && cameraResetSeq !== this.lastResetSeq) ||
+      (this.lastMode !== null && mode !== this.lastMode)
+    ) {
       this.guidanceSelector.reset();
     }
     this.lastResetSeq = cameraResetSeq;
+    this.lastMode = mode;
 
     const timestampMs = Number.isFinite(perception?.timestampMs)
       ? perception.timestampMs
@@ -64,7 +71,6 @@ export class EvaluationEngine {
         ? frameMeta.timestampMs
         : 0;
 
-    const mode = modeSpec?.id || this.config.scoring.defaultMode;
     const poseEnabled = Boolean(options.poseEnabled);
     const acceptBacklight = Boolean(options.acceptBacklight);
     const isPoseLocked = Boolean(options.isPoseLocked);

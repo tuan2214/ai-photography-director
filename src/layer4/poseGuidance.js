@@ -15,10 +15,13 @@ const CANONICAL_SEGMENT_ORDER = Object.freeze([
   'seg-head',
 ]);
 
-// Approximate front-facing shoulder-width / torso-height anatomical ratio used
-// strictly for 2D foreshortening yaw geometry (not a configurable threshold).
-const NOMINAL_SHOULDER_TORSO_RATIO = 0.78;
 const RAD_TO_DEG = 180 / Math.PI;
+
+function getFrameAspectRatio(frameMeta) {
+  const aw = frameMeta?.analysisSize?.width;
+  const ah = frameMeta?.analysisSize?.height;
+  return Number.isFinite(aw) && Number.isFinite(ah) && aw > 0 && ah > 0 ? aw / ah : 1;
+}
 
 function clamp(value, min, max) {
   if (value < min) return min;
@@ -45,10 +48,10 @@ function getValidPoint(landmarks2D, name, minVisibility = 0) {
   return pt;
 }
 
-function interiorAngleDeg(a, b, c) {
-  const ux = a.x - b.x;
+function interiorAngleDeg(a, b, c, aspectRatio = 1) {
+  const ux = (a.x - b.x) * aspectRatio;
   const uy = a.y - b.y;
-  const vx = c.x - b.x;
+  const vx = (c.x - b.x) * aspectRatio;
   const vy = c.y - b.y;
   const magU = Math.hypot(ux, uy);
   const magV = Math.hypot(vx, vy);
@@ -78,12 +81,16 @@ function midpoint(a, b) {
  * @param {Record<string, { x: number, y: number, v: number }>} landmarks2D
  * @param {[number, number]} range
  * @param {number} [minJointVisibility=0]
+ * @param {{ aspectRatio?: number, nominalShoulderTorsoRatio?: number }} [options={}]
  * @returns {{ available: boolean, value: number | null, pass: boolean }}
  */
-export function evaluateSegmentRule(rule, landmarks2D, range, minJointVisibility = 0) {
+export function evaluateSegmentRule(rule, landmarks2D, range, minJointVisibility = 0, options = {}) {
   if (!landmarks2D || !Array.isArray(range) || range.length !== 2) {
     return { available: false, value: null, pass: false };
   }
+  const aspectRatio =
+    Number.isFinite(options?.aspectRatio) && options.aspectRatio > 0 ? options.aspectRatio : 1;
+  const nominalRatio = options?.nominalShoulderTorsoRatio;
   const [minVal, maxVal] = range;
   const unsigned = minVal >= 0;
   let value = null;
@@ -96,20 +103,27 @@ export function evaluateSegmentRule(rule, landmarks2D, range, minJointVisibility
 
       const lh = getValidPoint(landmarks2D, 'left_hip', minJointVisibility);
       const rh = getValidPoint(landmarks2D, 'right_hip', minJointVisibility);
-      const shoulderWidth = Math.hypot(ls.x - rs.x, ls.y - rs.y);
+      const shoulderWidth = Math.hypot((ls.x - rs.x) * aspectRatio, ls.y - rs.y);
 
       if (lh && rh) {
         const torsoHeight = Math.hypot(
-          (ls.x + rs.x) / 2 - (lh.x + rh.x) / 2,
+          ((ls.x + rs.x) / 2 - (lh.x + rh.x) / 2) * aspectRatio,
           (ls.y + rs.y) / 2 - (lh.y + rh.y) / 2
         );
         if (torsoHeight > 1e-6) {
-          const cosRatio = clamp(shoulderWidth / (torsoHeight * NOMINAL_SHOULDER_TORSO_RATIO), 0, 1);
+          if (!Number.isFinite(nominalRatio) || nominalRatio <= 0) {
+            throw new TypeError(
+              'options.nominalShoulderTorsoRatio must be a positive finite number'
+            );
+          }
+          const cosRatio = clamp(shoulderWidth / (torsoHeight * nominalRatio), 0, 1);
           value = Math.acos(cosRatio) * RAD_TO_DEG;
           break;
         }
       }
-      value = Math.abs(Math.atan2(rs.y - ls.y, Math.max(Math.abs(rs.x - ls.x), 1e-6)) * RAD_TO_DEG);
+      value = Math.abs(
+        Math.atan2(rs.y - ls.y, Math.max(Math.abs(rs.x - ls.x) * aspectRatio, 1e-6)) * RAD_TO_DEG
+      );
       break;
     }
 
@@ -117,7 +131,7 @@ export function evaluateSegmentRule(rule, landmarks2D, range, minJointVisibility
       const ls = getValidPoint(landmarks2D, 'left_shoulder', minJointVisibility);
       const rs = getValidPoint(landmarks2D, 'right_shoulder', minJointVisibility);
       if (!ls || !rs) break;
-      const deg = Math.atan2(ls.y - rs.y, ls.x - rs.x) * RAD_TO_DEG;
+      const deg = Math.atan2(ls.y - rs.y, (ls.x - rs.x) * aspectRatio) * RAD_TO_DEG;
       value = unsigned ? Math.abs(deg) : deg;
       break;
     }
@@ -126,7 +140,7 @@ export function evaluateSegmentRule(rule, landmarks2D, range, minJointVisibility
       const a = getValidPoint(landmarks2D, 'left_shoulder', minJointVisibility);
       const b = getValidPoint(landmarks2D, 'left_elbow', minJointVisibility);
       const c = getValidPoint(landmarks2D, 'left_wrist', minJointVisibility);
-      if (a && b && c) value = interiorAngleDeg(a, b, c);
+      if (a && b && c) value = interiorAngleDeg(a, b, c, aspectRatio);
       break;
     }
 
@@ -134,7 +148,7 @@ export function evaluateSegmentRule(rule, landmarks2D, range, minJointVisibility
       const a = getValidPoint(landmarks2D, 'right_shoulder', minJointVisibility);
       const b = getValidPoint(landmarks2D, 'right_elbow', minJointVisibility);
       const c = getValidPoint(landmarks2D, 'right_wrist', minJointVisibility);
-      if (a && b && c) value = interiorAngleDeg(a, b, c);
+      if (a && b && c) value = interiorAngleDeg(a, b, c, aspectRatio);
       break;
     }
 
@@ -142,7 +156,7 @@ export function evaluateSegmentRule(rule, landmarks2D, range, minJointVisibility
       const a = getValidPoint(landmarks2D, 'left_hip', minJointVisibility);
       const b = getValidPoint(landmarks2D, 'left_knee', minJointVisibility);
       const c = getValidPoint(landmarks2D, 'left_ankle', minJointVisibility);
-      if (a && b && c) value = interiorAngleDeg(a, b, c);
+      if (a && b && c) value = interiorAngleDeg(a, b, c, aspectRatio);
       break;
     }
 
@@ -150,7 +164,7 @@ export function evaluateSegmentRule(rule, landmarks2D, range, minJointVisibility
       const a = getValidPoint(landmarks2D, 'right_hip', minJointVisibility);
       const b = getValidPoint(landmarks2D, 'right_knee', minJointVisibility);
       const c = getValidPoint(landmarks2D, 'right_ankle', minJointVisibility);
-      if (a && b && c) value = interiorAngleDeg(a, b, c);
+      if (a && b && c) value = interiorAngleDeg(a, b, c, aspectRatio);
       break;
     }
 
@@ -163,7 +177,7 @@ export function evaluateSegmentRule(rule, landmarks2D, range, minJointVisibility
       }
       if (!le || !re) break;
       // Vector right->left eye stays near +x axis for a person facing camera upright.
-      const dx = le.x - re.x;
+      const dx = (le.x - re.x) * aspectRatio;
       const dy = le.y - re.y;
       let deg = Math.atan2(dy, Math.abs(dx) < 1e-6 ? 1e-6 : dx) * RAD_TO_DEG;
       if (deg > 90) deg -= 180;
@@ -180,7 +194,7 @@ export function evaluateSegmentRule(rule, landmarks2D, range, minJointVisibility
       if (!ls || !rs || !lh || !rh) break;
       const midS = midpoint(ls, rs);
       const midH = midpoint(lh, rh);
-      const dx = midS.x - midH.x;
+      const dx = (midS.x - midH.x) * aspectRatio;
       const dy = midH.y - midS.y;
       const deg = Math.atan2(dx, Math.max(Math.abs(dy), 1e-6)) * RAD_TO_DEG;
       value = unsigned ? Math.abs(deg) : deg;
@@ -232,7 +246,7 @@ function sortSegmentsForMode(segments, resolvedCameraMode, handheldIgnoreSegment
     });
 }
 
-function computeScaleTarget(pose, perception, poseConfig, minJointVisibility) {
+function computeScaleTarget(pose, perception, poseConfig, minJointVisibility, aspectRatio = 1) {
   const landmarks = perception?.subjects?.landmarks2D || {};
   const box = perception?.subjects?.primaryBoxNorm;
   let ratio = 1;
@@ -241,7 +255,8 @@ function computeScaleTarget(pose, perception, poseConfig, minJointVisibility) {
     const ls = getValidPoint(landmarks, 'left_shoulder', minJointVisibility);
     const rs = getValidPoint(landmarks, 'right_shoulder', minJointVisibility);
     if (ls && rs && poseConfig.referenceShoulderWidthNorm > 0) {
-      const span = Math.hypot(ls.x - rs.x, ls.y - rs.y);
+      // Width-normalized isotropic distance so level shoulders preserve |dx| across aspect ratios.
+      const span = Math.hypot(ls.x - rs.x, (ls.y - rs.y) / aspectRatio);
       if (span > 1e-6) {
         ratio = span / poseConfig.referenceShoulderWidthNorm;
       }
@@ -366,14 +381,14 @@ export class PoseGuidanceEngine {
     return this._selectedPoseId;
   }
 
-  _updateTransform({ pose, evaluation, perception, mirrorX }) {
+  _updateTransform({ pose, evaluation, perception, mirrorX, aspectRatio = 1 }) {
     const pc = this.config.pose;
     const minJointVis = this.config.subjects?.minJointVisibility ?? 0;
 
     const lockedAnchor = evaluation?.stateLock?.lockedAnchorNorm;
     const targetX = lockedAnchor && Number.isFinite(lockedAnchor.cx) ? lockedAnchor.cx : pose.anchorNorm.x;
     const targetY = lockedAnchor && Number.isFinite(lockedAnchor.cy) ? lockedAnchor.cy : pose.anchorNorm.y;
-    const targetScale = computeScaleTarget(pose, perception, pc, minJointVis);
+    const targetScale = computeScaleTarget(pose, perception, pc, minJointVis, aspectRatio);
 
     this._smoothX = clamp(ema(this._smoothX, targetX, pc.anchorSmoothing), 0, 1);
     this._smoothY = clamp(ema(this._smoothY, targetY, pc.anchorSmoothing), 0, 1);
@@ -423,6 +438,7 @@ export class PoseGuidanceEngine {
     this._lastResetSeq = resetSeq;
 
     const mirrorX = Boolean(frameMeta?.isMirrored);
+    const aspectRatio = getFrameAspectRatio(frameMeta);
 
     if (!enabled) {
       return {
@@ -456,7 +472,7 @@ export class PoseGuidanceEngine {
 
     if (shouldFallback) {
       const renderTransform = selectedPose
-        ? this._updateTransform({ pose: selectedPose, evaluation, perception, mirrorX })
+        ? this._updateTransform({ pose: selectedPose, evaluation, perception, mirrorX, aspectRatio })
         : this._fallbackTransform(mirrorX);
       return {
         enabled: true,
@@ -474,6 +490,7 @@ export class PoseGuidanceEngine {
       evaluation,
       perception,
       mirrorX,
+      aspectRatio,
     });
 
     const resolvedMode = resolveCameraMode({ frameMeta, cameraMode });
@@ -491,8 +508,12 @@ export class PoseGuidanceEngine {
     /** @type {import('../contracts/schemas.js').SegmentId | null} */
     let activeSegmentId = null;
 
+    const ruleOptions = {
+      aspectRatio,
+      nominalShoulderTorsoRatio: pc.nominalShoulderTorsoRatio,
+    };
     for (const seg of orderedSegments) {
-      const check = evaluateSegmentRule(seg.rule, landmarks2D, seg.range, minJointVis);
+      const check = evaluateSegmentRule(seg.rule, landmarks2D, seg.range, minJointVis, ruleOptions);
       if (check.pass) {
         lockedSegmentIds.push(seg.id);
       } else if (activeSegmentId === null) {

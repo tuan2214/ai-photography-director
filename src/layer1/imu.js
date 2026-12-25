@@ -51,19 +51,13 @@ export function computeOrientation(screenAngle) {
 
 /**
  * Map W3C DeviceOrientationEvent (beta, gamma) to screen-orientation-adjusted
- * rollDeg and pitchDeg.
+ * rollDeg and pitchDeg using exact 3D W3C gravity-vector projection:
+ *   R = Rz(alpha) * Rx(beta) * Ry(gamma)
+ *   u = R^T * [0, 0, 1]^T = [-cos(beta)*sin(gamma), sin(beta), cos(beta)*cos(gamma)]
  *
- * Convention:
- * - Portrait upright (angle 0): eye-level has beta ≈ 90°, gamma ≈ 0° -> pitchDeg = 90 - beta, rollDeg = gamma.
- *   Tilting camera down to flat-lay (beta -> 0°) gives pitchDeg -> +90°.
- *   Tilting camera up toward sky (beta -> 120°) gives pitchDeg -> -30°.
- * - Portrait upside-down (angle 180): eye-level has beta ≈ -90° -> pitchDeg = 90 + beta, rollDeg = -gamma.
- * - Landscape-left (angle 90, top edge left): eye-level has beta ≈ 0°, gamma ≈ -90°.
- *   When |beta| <= 90: pitchDeg = 90 + gamma, rollDeg = -beta.
- *   When |beta| > 90 (pitched upward past horizon): pitchDeg = -90 - gamma, rollDeg = beta > 0 ? beta - 180 : beta + 180.
- * - Landscape-right (angle -90 / 270, top edge right): eye-level has beta ≈ 0°, gamma ≈ +90°.
- *   When |beta| <= 90: pitchDeg = 90 - gamma, rollDeg = beta.
- *   When |beta| > 90 (pitched upward past horizon): pitchDeg = gamma - 90, rollDeg = beta > 0 ? 180 - beta : -180 - beta.
+ * Rotating (ux, uy) by screen angle maps the gravity vector into screen coordinates
+ * (srx, sry), eliminating Euler gimbal jumps and sign inversions at |beta| > 90°
+ * across portrait (0°/180°) and landscape (90°/-90°).
  *
  * @param {{ beta?: number | null, gamma?: number | null }} event
  * @param {'portrait' | 'landscape'} [orientation]
@@ -83,32 +77,31 @@ export function mapOrientationToRollPitch(event, orientation, screenAngle) {
     normAngle = 0;
   }
 
+  const b = beta * (Math.PI / 180);
+  const g = gamma * (Math.PI / 180);
+  const ux = -Math.cos(b) * Math.sin(g);
+  const uy = Math.sin(b);
+  const uz = Math.cos(b) * Math.cos(g);
+
+  let srx = ux;
+  let sry = uy;
   if (normAngle === 90) {
-    if (Math.abs(beta) <= 90) {
-      return { rollDeg: -beta, pitchDeg: 90 + gamma };
-    }
-    return {
-      rollDeg: beta > 0 ? beta - 180 : beta + 180,
-      pitchDeg: -90 - gamma,
-    };
+    srx = -uy;
+    sry = ux;
+  } else if (normAngle === -90) {
+    srx = uy;
+    sry = -ux;
+  } else if (normAngle === 180) {
+    srx = -ux;
+    sry = -uy;
   }
 
-  if (normAngle === -90) {
-    if (Math.abs(beta) <= 90) {
-      return { rollDeg: beta, pitchDeg: 90 - gamma };
-    }
-    return {
-      rollDeg: beta > 0 ? 180 - beta : -180 - beta,
-      pitchDeg: gamma - 90,
-    };
-  }
-
-  if (normAngle === 180) {
-    return { rollDeg: -gamma, pitchDeg: 90 + beta };
-  }
-
-  // Portrait upright (0 deg) — preserves exact existing roll sign (gamma).
-  return { rollDeg: gamma, pitchDeg: 90 - beta };
+  const rawPitch = Math.asin(Math.max(-1, Math.min(1, uz))) * (180 / Math.PI);
+  const rawRoll = Math.hypot(srx, sry) < 1e-6 ? 0 : Math.atan2(-srx, sry) * (180 / Math.PI);
+  return {
+    rollDeg: rawRoll === 0 ? 0 : rawRoll,
+    pitchDeg: rawPitch === 0 ? 0 : rawPitch,
+  };
 }
 
 /**

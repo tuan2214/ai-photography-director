@@ -6,10 +6,31 @@
  * and clean overlay-free photo capture.
  */
 
-const ASPECT_MATCH_EPSILON = 0.01;
 const FRONT_LABEL_RE = /\b(front|user|selfie|facetime|truedepth)\b/i;
 const REAR_LABEL_RE =
   /\b(back|rear|environment|world|ultra\s*wide|telephoto|osmo|dji|action|gopro|insta360|canon|nikon|sony|hasselblad|hdmi|usb|capture|cam\s*link)\b/i;
+
+/**
+ * Pure helper computing a square-pixel sample buffer size preserving target crop aspect ratio
+ * while keeping total pixel area close to `sampleWidth * sampleHeight`.
+ *
+ * @param {number} sampleWidth
+ * @param {number} sampleHeight
+ * @param {{ width?: number, height?: number } | null} [analysisSize=null]
+ * @returns {{ width: number, height: number }}
+ */
+export function computeAspectSampleSize(sampleWidth, sampleHeight, analysisSize = null) {
+  const safeW = Number.isFinite(sampleWidth) && sampleWidth > 0 ? sampleWidth : 1;
+  const safeH = Number.isFinite(sampleHeight) && sampleHeight > 0 ? sampleHeight : 1;
+  const area = safeW * safeH;
+  const aw = analysisSize?.width;
+  const ah = analysisSize?.height;
+  const ratio =
+    Number.isFinite(aw) && Number.isFinite(ah) && aw > 0 && ah > 0 ? aw / ah : safeW / safeH;
+  const width = Math.max(1, Math.round(Math.sqrt(area * ratio)));
+  const height = Math.max(1, Math.round(area / width));
+  return { width, height };
+}
 
 /**
  * Pure helper computing the centered source crop rectangle inside a video/image
@@ -257,11 +278,12 @@ export class CameraController {
 
   /**
    * Start or restart camera stream with optional facingMode or exact external deviceId.
+   * Preserves the active stream and state if acquiring the new stream fails.
    * Increments `cameraResetSeq` whenever facing or device source changes after first start.
-   * @param {{ facingMode?: string, deviceId?: string | null }} [options]
+   * @param {{ facingMode?: string, deviceId?: string | null, resetZoom?: boolean }} [options]
    * @returns {Promise<ReturnType<CameraController['getState']>>}
    */
-  async start({ facingMode, deviceId } = {}) {
+  async start({ facingMode, deviceId, resetZoom = false } = {}) {
     if (
       typeof navigator === 'undefined' ||
       !navigator.mediaDevices ||
@@ -272,6 +294,7 @@ export class CameraController {
 
     const prevFacing = this._cameraFacing;
     const prevDeviceId = this._deviceId;
+    const prevStream = this._activeStream;
 
     const useDeviceId = typeof deviceId === 'string' && deviceId.length > 0 ? deviceId : null;
     const nextConstraintFacing =
@@ -287,8 +310,6 @@ export class CameraController {
     } else {
       videoConstraints.facingMode = { ideal: nextConstraintFacing };
     }
-
-    this._stopStreamOnly();
 
     let stream;
     let resolvedDeviceId = useDeviceId;
@@ -316,14 +337,11 @@ export class CameraController {
         },
         audio: false,
       });
-      this._constraintFacingMode = fallbackFacing;
     }
 
-    this._activeStream = stream;
-    this._activeTrack = stream.getVideoTracks()[0] || null;
-
-    const trackSettings = this._activeTrack?.getSettings ? this._activeTrack.getSettings() : {};
-    const trackLabel = this._activeTrack?.label || null;
+    const nextTrack = stream.getVideoTracks()[0] || null;
+    const trackSettings = nextTrack?.getSettings ? nextTrack.getSettings() : {};
+    const trackLabel = nextTrack?.label || null;
     const devices = await this.listVideoDevices();
     const matchedDevice =
       resolvedDeviceId
@@ -332,27 +350,45 @@ export class CameraController {
           ? devices.find((d) => d.deviceId === trackSettings.deviceId)
           : null;
 
-    this._deviceId = resolvedDeviceId || trackSettings.deviceId || null;
-    this._deviceLabel = trackLabel || matchedDevice?.label || null;
+    const nextDeviceId = resolvedDeviceId || trackSettings.deviceId || null;
+    const nextDeviceLabel = trackLabel || matchedDevice?.label || null;
 
+    let resolvedConstraintFacing;
+    let nextCameraFacing;
     if (useDeviceId && !fellBackFromMissingDevice) {
-      this._cameraFacing = inferCameraFacingFromLabel(this._deviceLabel, 'rear');
-      this._constraintFacingMode = toConstraintFacingMode(this._cameraFacing);
+      nextCameraFacing = inferCameraFacingFromLabel(nextDeviceLabel, 'rear');
+      resolvedConstraintFacing = toConstraintFacingMode(nextCameraFacing);
     } else if (trackSettings.facingMode === 'user' || trackSettings.facingMode === 'environment') {
-      this._constraintFacingMode = trackSettings.facingMode;
-      this._cameraFacing = toSchemaFacing(trackSettings.facingMode);
+      resolvedConstraintFacing = trackSettings.facingMode;
+      nextCameraFacing = toSchemaFacing(trackSettings.facingMode);
     } else {
-      this._constraintFacingMode = fellBackFromMissingDevice
+      resolvedConstraintFacing = fellBackFromMissingDevice
         ? toConstraintFacingMode(this._config.camera.defaultFacingMode)
         : nextConstraintFacing;
-      this._cameraFacing = toSchemaFacing(this._constraintFacingMode);
+      nextCameraFacing = toSchemaFacing(resolvedConstraintFacing);
     }
 
-    this._isMirrored = this._cameraFacing === 'front';
+    const nextIsMirrored = nextCameraFacing === 'front';
+    const nextZoomIndex = resetZoom ? 0 : this._zoomIndex;
+    const nextZoomLevel = resetZoom ? this._config.camera.zoomLevels[0] : this._zoomLevel;
+
+    // Commit-after-success: stop prior stream only once the replacement stream is live.
+    if (prevStream && prevStream !== stream) {
+      prevStream.getTracks().forEach((track) => track.stop());
+    }
+
+    this._activeStream = stream;
+    this._activeTrack = nextTrack;
+    this._deviceId = nextDeviceId;
+    this._deviceLabel = nextDeviceLabel;
+    this._constraintFacingMode = resolvedConstraintFacing;
+    this._cameraFacing = nextCameraFacing;
+    this._isMirrored = nextIsMirrored;
+    this._zoomIndex = nextZoomIndex;
+    this._zoomLevel = nextZoomLevel;
 
     const sourceChanged =
-      this._hasStartedOnce &&
-      (this._cameraFacing !== prevFacing || this._deviceId !== prevDeviceId);
+      this._hasStartedOnce && (nextCameraFacing !== prevFacing || nextDeviceId !== prevDeviceId);
     if (sourceChanged) {
       this._cameraResetSeq += 1;
     }
@@ -378,58 +414,26 @@ export class CameraController {
   }
 
   /**
-   * Toggle rear ↔ front camera, clear explicit deviceId, reset zoom, increment cameraResetSeq.
+   * Toggle rear ↔ front camera, clear explicit deviceId, reset zoom, increment cameraResetSeq on success.
    * @returns {Promise<ReturnType<CameraController['getState']>>}
    */
   async flipCamera() {
     const nextFacing = this._cameraFacing === 'rear' ? 'user' : 'environment';
-    this._constraintFacingMode = nextFacing;
-    this._cameraFacing = toSchemaFacing(nextFacing);
-    this._isMirrored = this._cameraFacing === 'front';
-    this._deviceId = null;
-    this._deviceLabel = null;
-    this._zoomIndex = 0;
-    this._zoomLevel = this._config.camera.zoomLevels[0];
-    this._cameraResetSeq += 1;
-
-    // Prevent double increment inside start() since flipCamera already bumped seq
-    const prevStarted = this._hasStartedOnce;
-    this._hasStartedOnce = false;
-    try {
-      return await this.start({ facingMode: nextFacing, deviceId: null });
-    } finally {
-      if (!this._hasStartedOnce) {
-        this._hasStartedOnce = prevStarted;
-      }
-    }
+    return this.start({ facingMode: nextFacing, deviceId: null, resetZoom: true });
   }
 
   /**
    * Select a specific video input device (e.g., USB-C Action Cam / HDMI capture card).
-   * Increments cameraResetSeq, resets zoom, and restarts stream.
+   * Increments cameraResetSeq, resets zoom, and restarts stream on success.
    * @param {string | null} deviceId
    * @returns {Promise<ReturnType<CameraController['getState']>>}
    */
   async selectDevice(deviceId) {
-    this._zoomIndex = 0;
-    this._zoomLevel = this._config.camera.zoomLevels[0];
-    this._cameraResetSeq += 1;
-
-    const prevStarted = this._hasStartedOnce;
-    this._hasStartedOnce = false;
-    try {
-      if (!deviceId) {
-        const defaultFacing = toConstraintFacingMode(this._config.camera.defaultFacingMode);
-        this._deviceId = null;
-        this._deviceLabel = null;
-        return await this.start({ facingMode: defaultFacing, deviceId: null });
-      }
-      return await this.start({ deviceId });
-    } finally {
-      if (!this._hasStartedOnce) {
-        this._hasStartedOnce = prevStarted;
-      }
+    if (!deviceId) {
+      const defaultFacing = toConstraintFacingMode(this._config.camera.defaultFacingMode);
+      return this.start({ facingMode: defaultFacing, deviceId: null, resetZoom: true });
     }
+    return this.start({ deviceId, resetZoom: true });
   }
 
   /**
@@ -650,8 +654,9 @@ export class CameraController {
    */
   async captureCleanBlob() {
     const jpegQuality = this._config.camera.jpegQuality;
+    const aspectMatchEpsilon = this._config.camera.aspectMatchEpsilon;
     const cssZoomFactor = this._zoomMode === 'css' ? this._zoomLevel : 1;
-    const needsZoomBake = this._zoomMode === 'css' && Math.abs(cssZoomFactor - 1) > ASPECT_MATCH_EPSILON;
+    const needsZoomBake = this._zoomMode === 'css' && Math.abs(cssZoomFactor - 1) > aspectMatchEpsilon;
     const needsMirror = this._isMirrored;
 
     if (
@@ -670,7 +675,7 @@ export class CameraController {
               bmp = await createImageBitmap(rawBlob);
               const targetRatio = this._getEffectiveTargetRatio(bmp.width, bmp.height);
               const blobRatio = bmp.width / bmp.height;
-              const aspectMatches = Math.abs(blobRatio - targetRatio) <= ASPECT_MATCH_EPSILON;
+              const aspectMatches = Math.abs(blobRatio - targetRatio) <= aspectMatchEpsilon;
 
               if (aspectMatches && !needsZoomBake && !needsMirror) {
                 return { blob: rawBlob, method: 'ImageCapture' };
@@ -706,7 +711,7 @@ export class CameraController {
               this._videoEl.videoHeight
             );
             const videoRatio = this._videoEl.videoWidth / this._videoEl.videoHeight;
-            if (Math.abs(videoRatio - targetRatio) <= ASPECT_MATCH_EPSILON) {
+            if (Math.abs(videoRatio - targetRatio) <= aspectMatchEpsilon) {
               return { blob: rawBlob, method: 'ImageCapture' };
             }
           }

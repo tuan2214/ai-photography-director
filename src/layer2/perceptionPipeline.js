@@ -253,7 +253,7 @@ export class PerceptionPipeline {
         rawSubjects = this.subjectDetector.detect(imageSource, timestampMs) ?? emptySubjects();
       }
       if (!faceBoxNorm && rawSubjects.personCount > 0) {
-        faceBoxNorm = computeFaceBox(rawSubjects.landmarks2D);
+        faceBoxNorm = computeFaceBox(rawSubjects.landmarks2D, this.config.subjects);
       }
     }
 
@@ -278,10 +278,15 @@ export class PerceptionPipeline {
     }
 
     // 3. Geometry (visual horizon + IMU fallback + continuous steadiness timer)
+    const aw = frameMeta?.analysisSize?.width;
+    const ah = frameMeta?.analysisSize?.height;
+    const aspectPx =
+      Number.isFinite(aw) && Number.isFinite(ah) && aw > 0 && ah > 0 ? ah / aw : undefined;
     const rawGeometry = this.geometryTracker.update({
       imageData,
       imuState: frameMeta?.imu ?? {},
       timestampMs,
+      aspectPx,
     });
     const geometry = this._smoothGeometry(rawGeometry);
 

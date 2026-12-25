@@ -6,7 +6,7 @@
  */
 
 import { validateConfig, validateVideoRules } from '../contracts/schemas.js';
-import { CameraController } from '../layer1/camera.js';
+import { CameraController, computeAspectSampleSize } from '../layer1/camera.js';
 import { ImuTracker } from '../layer1/imu.js';
 import { FrameLoop } from '../layer1/frameLoop.js';
 import { buildCameraFrameMeta } from '../layer1/buildFrameMeta.js';
@@ -160,12 +160,23 @@ export function createDirectorCore({
     return snapshot;
   }
 
+  function ensureDeviceChangeSubscription() {
+    if (!camera || unsubscribeDeviceChange) return;
+    unsubscribeDeviceChange = camera.onDevicesChange(() => {
+      emitUpdate();
+    });
+  }
+
   function resetAllBuffers() {
     imu?.reset();
     perceptionPipeline?.reset();
     evaluationEngine?.reset();
     poseGuidance?.reset();
     lastIsPoseLocked = false;
+    lastFrameMeta = null;
+    lastPerception = null;
+    lastEvaluation = null;
+    lastPoseFeedback = null;
   }
 
   function syncCameraResetSeq() {
@@ -236,10 +247,12 @@ export function createDirectorCore({
       imuState,
     });
 
-    const imageData = camera.sampleCroppedFrame(
+    const sampleSize = computeAspectSampleSize(
       config.camera.sampleWidth,
-      config.camera.sampleHeight
+      config.camera.sampleHeight,
+      cameraState.analysisSize
     );
+    const imageData = camera.sampleCroppedFrame(sampleSize.width, sampleSize.height);
     const imageSource = sampleSubjectCanvas(cameraState);
 
     const perception = perceptionPipeline.analyze({
@@ -346,9 +359,7 @@ export function createDirectorCore({
       },
     });
 
-    unsubscribeDeviceChange = camera.onDevicesChange(() => {
-      emitUpdate();
-    });
+    ensureDeviceChangeSubscription();
 
     initialized = true;
     return emitUpdate();
@@ -372,6 +383,7 @@ export function createDirectorCore({
       throw err;
     }
 
+    ensureDeviceChangeSubscription();
     syncCameraResetSeq();
     imu.start();
     frameLoop.start();
@@ -465,7 +477,11 @@ export function createDirectorCore({
 
   async function selectCameraDevice(deviceId) {
     ensureInitialized();
+    const prevFacing = camera.getState().cameraFacing;
     const state = await camera.selectDevice(deviceId);
+    if (state.cameraFacing !== prevFacing) {
+      cameraPoseMode = 'auto';
+    }
     syncCameraResetSeq();
     camera.applyViewportRatio();
     emitUpdate();
@@ -474,7 +490,11 @@ export function createDirectorCore({
 
   async function flipCamera() {
     ensureInitialized();
+    const prevFacing = camera.getState().cameraFacing;
     const state = await camera.flipCamera();
+    if (state.cameraFacing !== prevFacing) {
+      cameraPoseMode = 'auto';
+    }
     syncCameraResetSeq();
     camera.applyViewportRatio();
     emitUpdate();

@@ -231,9 +231,10 @@ export function computePrimaryBox(landmarks2D, minVisibility = 0) {
  * falling back to head pose landmarks when full face mesh is unavailable.
  *
  * @param {Array<{ x: number, y: number }> | Record<string, { x: number, y: number, v?: number }> | null} faceLandmarksOrPose
+ * @param {{ faceBoxFallbackHeightRatio?: number, faceBoxFallbackPadXRatio?: number, faceBoxFallbackPadYRatio?: number }} [subjectsConfig]
  * @returns {{ x: number, y: number, w: number, h: number } | null}
  */
-export function computeFaceBox(faceLandmarksOrPose) {
+export function computeFaceBox(faceLandmarksOrPose, subjectsConfig) {
   if (!faceLandmarksOrPose) return null;
 
   if (Array.isArray(faceLandmarksOrPose)) {
@@ -260,12 +261,15 @@ export function computeFaceBox(faceLandmarksOrPose) {
     if (count === 0) return null;
 
     if (isPoseArray) {
+      if (!subjectsConfig || typeof subjectsConfig !== 'object') {
+        throw new TypeError('subjectsConfig is required for pose-based face box fallback');
+      }
       const spanW = Math.max(maxX - minX, 0);
-      const spanH = Math.max(maxY - minY, spanW * 0.6);
-      minX -= spanW * 0.15;
-      maxX += spanW * 0.15;
-      minY -= spanH * 0.5;
-      maxY += spanH * 0.5;
+      const spanH = Math.max(maxY - minY, spanW * subjectsConfig.faceBoxFallbackHeightRatio);
+      minX -= spanW * subjectsConfig.faceBoxFallbackPadXRatio;
+      maxX += spanW * subjectsConfig.faceBoxFallbackPadXRatio;
+      minY -= spanH * subjectsConfig.faceBoxFallbackPadYRatio;
+      maxY += spanH * subjectsConfig.faceBoxFallbackPadYRatio;
     }
 
     const x = clamp(minX, 0, 1);
@@ -295,12 +299,15 @@ export function computeFaceBox(faceLandmarksOrPose) {
     }
 
     if (count === 0) return null;
+    if (!subjectsConfig || typeof subjectsConfig !== 'object') {
+      throw new TypeError('subjectsConfig is required for pose-based face box fallback');
+    }
     const spanW = Math.max(maxX - minX, 0);
-    const spanH = Math.max(maxY - minY, spanW * 0.6);
-    const x = clamp(minX - spanW * 0.15, 0, 1);
-    const y = clamp(minY - spanH * 0.5, 0, 1);
-    const x2 = clamp(maxX + spanW * 0.15, x, 1);
-    const y2 = clamp(maxY + spanH * 0.5, y, 1);
+    const spanH = Math.max(maxY - minY, spanW * subjectsConfig.faceBoxFallbackHeightRatio);
+    const x = clamp(minX - spanW * subjectsConfig.faceBoxFallbackPadXRatio, 0, 1);
+    const y = clamp(minY - spanH * subjectsConfig.faceBoxFallbackPadYRatio, 0, 1);
+    const x2 = clamp(maxX + spanW * subjectsConfig.faceBoxFallbackPadXRatio, x, 1);
+    const y2 = clamp(maxY + spanH * subjectsConfig.faceBoxFallbackPadYRatio, y, 1);
     const w = x2 - x;
     const h = y2 - y;
     return w > 0 && h > 0 ? { x, y, w, h } : null;
@@ -770,7 +777,7 @@ export class SubjectDetector {
         if (bestMap.nose && faceList.length > 1) {
           let bestDist = Infinity;
           for (let i = 0; i < faceList.length; i += 1) {
-            const box = computeFaceBox(faceList[i]);
+            const box = computeFaceBox(faceList[i], this.subjectsConfig);
             if (!box) continue;
             const d = Math.hypot(box.x + box.w / 2 - bestMap.nose.x, box.y + box.h / 2 - bestMap.nose.y);
             if (d < bestDist) {
@@ -783,7 +790,9 @@ export class SubjectDetector {
         primaryBlend = blendList[bestFaceIdx] ?? null;
       }
 
-      const faceBoxNorm = computeFaceBox(primaryFace) || computeFaceBox(bestMap);
+      const faceBoxNorm =
+        computeFaceBox(primaryFace, this.subjectsConfig) ||
+        computeFaceBox(bestMap, this.subjectsConfig);
       const clippedJoints = detectClippedJoints({
         landmarks2D: bestMap,
         subjectsConfig: this.subjectsConfig,

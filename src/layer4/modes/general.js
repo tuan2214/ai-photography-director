@@ -59,7 +59,7 @@ function scoreLighting(perception, config, options = {}) {
           Math.max(lc.backlitDiffBad - lc.backlitDiffWarn, 1e-6),
         0,
         1
-      );
+      ) * lc.backlightPenaltyScale;
 
   const penalty = Math.max(
     overPenalty,
@@ -77,7 +77,7 @@ function scoreFraming(perception, config) {
   const box = perception?.subjects?.primaryBoxNorm;
   if (!box || !Number.isFinite(box.x) || !Number.isFinite(box.w)) return 1;
 
-  const { thirdTargets, framingTolerance } = config.modes.general;
+  const { thirdTargets, framingTolerance, framingDeadZoneRatio } = config.modes.general;
   if (!Array.isArray(thirdTargets) || thirdTargets.length === 0 || framingTolerance <= 0) return 1;
 
   const cx = box.x + box.w / 2;
@@ -86,8 +86,9 @@ function scoreFraming(perception, config) {
     const dist = Math.abs(cx - target);
     if (dist < minDist) minDist = dist;
   }
-  if (minDist <= framingTolerance * 0.5) return 1;
-  return clamp(1 - (minDist - framingTolerance * 0.5) / Math.max(framingTolerance, 1e-6), 0, 1);
+  const deadZone = framingTolerance * framingDeadZoneRatio;
+  if (minDist <= deadZone) return 1;
+  return clamp(1 - (minDist - deadZone) / Math.max(framingTolerance, 1e-6), 0, 1);
 }
 
 function lightingGuidance(perception, config, options, priority) {
