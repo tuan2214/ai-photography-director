@@ -4,7 +4,7 @@ Cập nhật lần cuối: `2026-12-25`
 Nhánh Máy A (đang mở PR): `feat/core-camera-and-algorithms`  
 Nhánh PR mục tiêu: `feat/pwa-and-capture-viec-9-10`  
 Bản deploy HTTPS (production): https://ai-photography-director.pages.dev  
-Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (immutable: https://352beb7f.ai-photography-director.pages.dev)  
+Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (immutable: https://f804b206.ai-photography-director.pages.dev)  
 Tài liệu mẫu thanh cân bằng kiểu Apple (2 video quay màn hình trên Google Drive): `https://drive.google.com/drive/folders/10XVtRrOV0oX8UsZl-_xEdsy2xF5f83oe`
 
 ---

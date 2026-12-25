@@ -3,7 +3,7 @@
 Cập nhật lần cuối: `2026-12-25`  
 Nhánh đang làm việc (Máy A): `feat/core-camera-and-algorithms` (PR mục tiêu: `feat/pwa-and-capture-viec-9-10`)  
 Bản deploy HTTPS (production): https://ai-photography-director.pages.dev  
-Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (immutable: https://352beb7f.ai-photography-director.pages.dev)
+Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (immutable: https://f804b206.ai-photography-director.pages.dev)
 
 ## 1. Tầng 1 (Việc 1 → 10) — Đã xong
 
@@ -34,7 +34,7 @@ Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography
 | Tầng 4 Chế độ & Dáng 2D | `src/layer4/modes/{general,portrait,landscape,food}.js`, `src/layer4/poseGuidance.js` | **Đã xong** | 4 chế độ + thuật toán khớp dáng 2D (`fallbackStatic` an toàn khi chưa có SVG) |
 | Đầu cắm tích hợp | `src/core/createDirectorCore.js` | **Đã xong** | Facade duy nhất cho Máy B cắm Tầng 5 & Tầng 6 |
 | Điểm vào mỏng | `src/main.js` | **Đã xong** | Giữ UI Tầng 1 + thanh cân bằng Apple + số đo Tầng 2–4 trên bảng gỡ lỗi |
-| Unit Tests | `tests/*.test.js` (`npm test`) | **Đã xong** | 8 bộ test dùng sẵn `node --test` (0 dependency ngoài) |
+| Unit Tests | `tests/*.test.js` (`npm test`) | **Đã xong** | 9 bộ test (51/51 pass) dùng sẵn `node --test` (0 dependency ngoài) |
 
 ## 3. Phạm vi Máy B — Đang chờ thực hiện
 
