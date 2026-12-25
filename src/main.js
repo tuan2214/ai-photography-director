@@ -218,7 +218,10 @@ function updateDebugPanel(snapshot) {
     const g = perception.geometry;
     const s = perception.subjects;
     const diag = state.subjectDiagnostics;
-    const rawDetail = diag ? ` (P:${diag.rawPoseCount}/F:${diag.rawFaceCount})` : '';
+    const crowdTag = diag?.isCrowd ? ' (đông người)' : '';
+    const rawDetail = diag
+      ? ` (Det:${diag.rawDetCount ?? 0}/F:${diag.rawFaceCount ?? 0}/Bg:${diag.backgroundCount ?? 0})`
+      : '';
     lines.push(
       `<div>Luma: <strong>${l.frameMeanLuma.toFixed(0)}</strong> | Over: ${l.overexposedPct.toFixed(1)}% | Backlit: ${l.backlitDiff.toFixed(0)} | FaceBlown: ${l.isFaceBlownOut}</div>`
     );
@@ -226,7 +229,7 @@ function updateDebugPanel(snapshot) {
       `<div>Horizon: <strong>${g.horizonDeg.toFixed(1)}°</strong> (${escapeHtml(g.horizonSource)}) | Steady: ${g.isSteady} (${Math.round(g.steadyDurationMs ?? 0)}ms)</div>`
     );
     lines.push(
-      `<div>Person: <strong>${s.personCount}</strong>${rawDetail} | ${escapeHtml(s.frameScale ?? '—')}/${escapeHtml(s.postureBase ?? '—')} | Vis: ${s.avgVisibility.toFixed(2)} | MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`
+      `<div>Person: <strong>${s.personCount}</strong>${crowdTag}${rawDetail} | ${escapeHtml(s.frameScale ?? '—')}/${escapeHtml(s.postureBase ?? '—')} | Vis: ${s.avgVisibility.toFixed(2)} | MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`
     );
   } else {
     lines.push(`<div>MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`);

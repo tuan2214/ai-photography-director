@@ -414,3 +414,98 @@ test('inferFrameScale detects full_body at h=0.53 with visible ankles, and infer
   );
   assert.ok(vis > 0.85);
 });
+
+test('fusePersonDetections filters distant background passersby using foregroundHeightRatioMin', () => {
+  const fused = fusePersonDetections({
+    personDetections: [
+      { boundingBox: { originX: 40, originY: 80, width: 80, height: 180 }, categories: [{ categoryName: 'person', score: 0.9 }] }, // h=0.5625
+      { boundingBox: { originX: 130, originY: 85, width: 80, height: 175 }, categories: [{ categoryName: 'person', score: 0.88 }] }, // h=0.5469
+      { boundingBox: { originX: 255, originY: 160, width: 28, height: 60 }, categories: [{ categoryName: 'person', score: 0.75 }] }, // h=0.1875 < 0.5625*0.45=0.253
+      { boundingBox: { originX: 20, originY: 40, width: 40, height: 40 }, categories: [{ categoryName: 'dog', score: 0.95 }] }, // ignored non-person
+    ],
+    faceDetections: [
+      { boundingBox: { originX: 60, originY: 90, width: 32, height: 36 }, categories: [{ score: 0.85 }] }, // inside fg1
+      { boundingBox: { originX: 150, originY: 95, width: 32, height: 36 }, categories: [{ score: 0.85 }] }, // inside fg2
+      { boundingBox: { originX: 262, originY: 162, width: 14, height: 16 }, categories: [{ score: 0.8 }] }, // inside bg passerby
+    ],
+    sourceWidth: 320,
+    sourceHeight: 320,
+    subjectsConfig: config.subjects,
+  });
+
+  assert.equal(fused.rawDetCount, 2);
+  assert.equal(fused.backgroundCount, 1);
+  assert.equal(fused.unmatchedFaceCount, 0);
+  assert.equal(fused.rawPersonCount, 2);
+});
+
+test('SubjectDetector runs at most ONE staggered AI stage per tick and skips FaceLandmarker on multi-person scenes', () => {
+  const det = new SubjectDetector(config);
+  let scanCalls = 0;
+  let faceDetCalls = 0;
+  let poseCalls = 0;
+  let faceMeshCalls = 0;
+
+  det.status = 'ready';
+  det.personDetector = {
+    detect() {
+      scanCalls += 1;
+      return {
+        detections: [
+          { boundingBox: { originX: 40, originY: 80, width: 80, height: 180 }, categories: [{ categoryName: 'person', score: 0.9 }] },
+          { boundingBox: { originX: 140, originY: 85, width: 80, height: 175 }, categories: [{ categoryName: 'person', score: 0.86 }] },
+        ],
+      };
+    },
+  };
+  det.faceDetector = {
+    detect() {
+      faceDetCalls += 1;
+      return { detections: [] };
+    },
+  };
+  det.poseLandmarker = {
+    detectForVideo() {
+      poseCalls += 1;
+      return { landmarks: [] };
+    },
+  };
+  det.faceLandmarker = {
+    detectForVideo() {
+      faceMeshCalls += 1;
+      return { faceLandmarks: [], faceBlendshapes: [] };
+    },
+  };
+
+  const img = { width: 240, height: 320 };
+
+  // Tick 0: runs scan ONLY
+  const r0 = det.detectWithFaceBox(img, 1000, { mode: 'portrait' });
+  assert.equal(r0.diagnostics.lastStage, 'scan');
+  assert.equal(scanCalls, 1);
+  assert.equal(faceDetCalls, 1);
+  assert.equal(poseCalls, 0);
+  assert.equal(faceMeshCalls, 0);
+  assert.equal(r0.subjects.personCount, 2);
+
+  // Tick 1 (200ms later): scan not due, runs pose ONLY
+  const r1 = det.detectWithFaceBox(img, 1200, { mode: 'portrait' });
+  assert.equal(r1.diagnostics.lastStage, 'pose');
+  assert.equal(scanCalls, 1);
+  assert.equal(poseCalls, 1);
+  assert.equal(faceMeshCalls, 0);
+
+  // Tick 2 (400ms later): pose not due, 2 people -> FaceLandmarker skipped -> cached (0ms AI!)
+  const r2 = det.detectWithFaceBox(img, 1400, { mode: 'portrait' });
+  assert.equal(r2.diagnostics.lastStage, 'cached');
+  assert.equal(scanCalls, 1);
+  assert.equal(poseCalls, 1);
+  assert.equal(faceMeshCalls, 0);
+
+  // Tick 3 (650ms after tick 0): scan interval elapsed -> runs scan again
+  const r3 = det.detectWithFaceBox(img, 1650, { mode: 'portrait' });
+  assert.equal(r3.diagnostics.lastStage, 'scan');
+  assert.equal(scanCalls, 2);
+  assert.equal(poseCalls, 1);
+  assert.equal(faceMeshCalls, 0);
+});

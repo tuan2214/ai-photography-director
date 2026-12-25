@@ -269,6 +269,7 @@ export function createDirectorCore({
       frameMeta,
       imageData,
       imageSource,
+      mode: activeModeId,
     });
 
     const modeSpec = MODE_REGISTRY[activeModeId] || MODE_REGISTRY.general;

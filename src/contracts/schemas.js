@@ -1010,12 +1010,26 @@ export function validateConfig(obj) {
 
   if (isPlainObject(obj.subjects)) {
     const s = obj.subjects;
-    for (const k of ['wasmBaseUrl', 'poseModelUrl', 'faceModelUrl', 'faceDetectorModelUrl']) {
+    for (const k of ['wasmBaseUrl', 'poseModelUrl', 'faceModelUrl', 'faceDetectorModelUrl', 'personModelUrl']) {
       if (!isNonEmptyString(s[k])) {
         errors.push(`subjects.${k} must be a non-empty string`);
       }
     }
-    for (const k of ['numPoses', 'numFaces', 'minValidPoseJoints', 'personCountWindowSize', 'countConfirmFrames', 'dropoutGraceFrames', 'stateVoteWindowSize']) {
+    if (s.personDetectorDelegate !== 'CPU' && s.personDetectorDelegate !== 'GPU') {
+      errors.push('subjects.personDetectorDelegate must be CPU|GPU');
+    }
+    for (const k of [
+      'numPoses',
+      'numFaces',
+      'maxPersonDetections',
+      'crowdCountThreshold',
+      'crowdConfirmScans',
+      'minValidPoseJoints',
+      'personCountWindowSize',
+      'countConfirmFrames',
+      'dropoutGraceFrames',
+      'stateVoteWindowSize',
+    ]) {
       if (!Number.isInteger(s[k]) || s[k] < 1) {
         errors.push(`subjects.${k} must be an integer >= 1`);
       }
@@ -1027,6 +1041,9 @@ export function validateConfig(obj) {
       'minFaceDetectionConfidence',
       'minFacePresenceConfidence',
       'minFaceDetectorConfidence',
+      'minPersonDetectorConfidence',
+      'personNmsIouMax',
+      'foregroundHeightRatioMin',
       'faceDetectorSuppressionThreshold',
       'minJointVisibility',
       'minPoseBoxJointVisibility',
@@ -1041,6 +1058,9 @@ export function validateConfig(obj) {
       }
     }
     for (const k of [
+      'personScanIntervalMs',
+      'poseIntervalMs',
+      'faceMeshIntervalMs',
       'faceBoxFallbackHeightRatio',
       'faceBoxFallbackPadXRatio',
       'faceBoxFallbackPadYRatio',

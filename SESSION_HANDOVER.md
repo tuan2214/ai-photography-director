@@ -43,7 +43,7 @@ const core = createDirectorCore({
   onUpdate: (snapshot) => {
     // Gọi mỗi nhịp phân tích 5 Hz & khi đổi công tắc/chế độ/metrics
     // snapshot = { frameMeta, perception, evaluation, poseFeedback, poseMetrics, metrics, state }
-    // state.subjectDiagnostics = { rawPersonCount, rawPoseCount, rawFaceCount, unmatchedFaceCount, dropoutMisses, stablePersonCount }
+    // state.subjectDiagnostics = { rawPersonCount, rawDetCount, rawPoseCount, rawFaceCount, backgroundCount, unmatchedFaceCount, dropoutMisses, stablePersonCount, isCrowd, lastStage }
   },
   onRenderFrame: ({ imuState, cameraState, frameMeta, perception, evaluation, poseFeedback, metrics }) => {
     // Hook 60 FPS nhẹ để vẽ thanh cân bằng Apple & Double-Stroke SVG trên Canvas Tầng 5
@@ -76,7 +76,7 @@ await core.start();  // Xin quyền camera & IMU song song, bật FrameLoop, t�
 | | `getAvailableModes()`, `getCompatiblePoses()`, `getSubjectDetectorStatus()` | Danh sách chế độ, dáng tương thích hiện tại, trạng thái MediaPipe (`'idle'\|'loading'\|'ready'\|'fallback'`) |
 
 ### Lưu ý kỹ thuật quan trọng cho Máy B
-- **Bản nâng cấp đếm người & phân tích tư thế 2D:** Dùng `pose_landmarker_full` + `FaceDetector` đa mặt (chỉ gọi `FaceLandmarker` khi có mặt đủ lớn `>= minFaceMeshHeight`), khử trùng lặp NMS + ghép mặt–người + ân hạn rớt khung (`dropoutGraceFrames`) + đồng thuận `personCount` (`personCountWindowSize`/`countConfirmFrames`) + bộ lọc **1-Euro** (`src/layer2/oneEuroFilter.js`) + `subjectMaxDim: 512` để giảm độ trễ GPU trên Safari iOS.
+- **Kiến trúc quét người 1 phát lệch nhịp (Staggered Single-Model Budget):** Tách Stage A (`ObjectDetector` INT8 `efficientdet_lite0` chỉ lấy `'person'` + `FaceDetector` tầm xa `blaze_face_full_range`, chạy định kỳ mỗi `personScanIntervalMs: 600`), Stage B (`pose_landmarker_lite`, `numPoses: 1`), và Stage C (`FaceLandmarker`, chỉ chạy khi `mode === 'portrait'` + 1 người + mặt đủ lớn). Khung `subjectMaxDim: 320`, tách người nền xa qua `foregroundHeightRatioMin: 0.45`, ổn định đám đông `crowdCountThreshold: 3`/`crowdConfirmScans: 2`, lọc khớp bằng **1-Euro Filter**.
 - **Quy ước `frameMeta.imu.pitchDeg` (Worker A1):** `0°` = ngang tầm mắt (`eye`), `+45°` = nghiêng xuống chụp đồ ăn, `+90°` = flat-lay nhìn thẳng xuống (`high`), `< 0°` = ngước lên trời (`low`).
 - **Định dạng `public/poses.config.json` (Schema 14.5a):** Mảng hoặc `{ poses: [...] }`; mỗi phần tử bắt buộc có `id`, `svgFile` (đuôi `.svg`), `viewBox`, `compatible` (`cameraMode`, `frameScale`, `cameraAngleGroup`, `postureBase`), `scaleAxis` (`'shoulder_width'\|'body_height'`), `anchorNorm` (`{x, y}`), `segments` (`[{ id, priority, rule, range: [min, max] }]`). Khi chưa có file này hoặc chưa có SVG, lõi tự trả `fallbackStatic: true` an toàn.
 - **Định dạng 16 `rule` hỗ trợ trong `poseGuidance.js` (từ `poseMetrics.js`):** `shoulder_yaw_deg`, `shoulder_tilt_deg`, `left_elbow_angle`, `right_elbow_angle`, `head_tilt_deg`, `left_knee_angle`, `right_knee_angle`, `torso_lean_deg`, `head_yaw_ratio`, `chin_pitch_ratio`, `left_arm_raise_deg`, `right_arm_raise_deg`, `left_wrist_height_ratio`, `right_wrist_height_ratio`, `hip_shift_ratio`, `stance_width_ratio`. Kèm `snapshot.poseMetrics.postureQuality` (`naturalPoseScore`, `isStiffFrontOn`, `subScores`, `cues`) và hysteresis khóa từng đoạn khớp (`segmentExitMarginRatio`, `segmentExitMinDeg`, `segmentUnlockFrames`).

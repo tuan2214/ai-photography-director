@@ -350,3 +350,65 @@ test('PerceptionPipeline stabilizes personCount (dropout grace + confirmation wi
   const p7 = run(2400); // miss 3 == dropoutGraceFrames -> clears to 0
   assert.equal(p7.subjects.personCount, 0);
 });
+
+test('PerceptionPipeline gates crowd count updates on fresh scan ticks and requires crowdConfirmScans', () => {
+  let idx = 0;
+  const seq = [
+    { count: 3, stage: 'scan' },   // lock onto 3 immediately, isCrowd = true
+    { count: 4, stage: 'cached' }, // cached tick must NOT push into countWindow
+    { count: 4, stage: 'cached' }, // cached tick must NOT confirm 4
+    { count: 4, stage: 'scan' },   // 1st fresh scan seeing 4 -> still holds 3
+    { count: 3, stage: 'scan' },   // returns to 3 -> holds 3
+    { count: 5, stage: 'scan' },   // 1st fresh scan seeing 5 -> holds 3
+    { count: 5, stage: 'scan' },   // 2nd fresh scan confirming 5 -> transitions to 5
+  ];
+
+  const fakeDetector = {
+    detectWithFaceBox() {
+      const item = seq[Math.min(idx, seq.length - 1)];
+      idx += 1;
+      return {
+        subjects: {
+          personCount: item.count,
+          primaryBoxNorm: { x: 0.2, y: 0.1, w: 0.4, h: 0.7 },
+          frameScale: 'full_body',
+          postureBase: 'standing',
+          clippedJoints: [],
+          faceIssues: [],
+          avgVisibility: 0.85,
+          landmarks2D: { nose: { x: 0.4, y: 0.2, v: 0.9 } },
+        },
+        faceBoxNorm: null,
+        diagnostics: {
+          rawPersonCount: item.count,
+          rawDetCount: item.count,
+          rawPoseCount: 1,
+          rawFaceCount: item.count,
+          backgroundCount: 1,
+          unmatchedFaceCount: 0,
+          lastStage: item.stage,
+        },
+      };
+    },
+  };
+
+  const pipeline = new PerceptionPipeline({ config, subjectDetector: fakeDetector });
+  const run = (ts) =>
+    pipeline.analyze({
+      frameMeta: { timestampMs: ts, cameraResetSeq: 0, analysisSize: { width: 240, height: 320 }, imu: { rollDeg: 0, shakeScore: 0 } },
+      imageData: makeSolidImage(160, 90, 128),
+      imageSource: {},
+      mode: 'general',
+    });
+
+  assert.equal(run(1000).subjects.personCount, 3);
+  assert.equal(pipeline.getLastDiagnostics().isCrowd, true);
+  assert.equal(pipeline.getLastDiagnostics().backgroundCount, 1);
+
+  assert.equal(run(1200).subjects.personCount, 3); // cached ignored
+  assert.equal(run(1400).subjects.personCount, 3); // cached ignored
+  assert.equal(run(1600).subjects.personCount, 3); // 1st fresh scan seeing 4 held
+  assert.equal(run(2200).subjects.personCount, 3); // back to 3
+  assert.equal(run(2800).subjects.personCount, 3); // 1st fresh scan seeing 5 held
+  assert.equal(run(3400).subjects.personCount, 5); // 2nd fresh scan confirms 5
+});

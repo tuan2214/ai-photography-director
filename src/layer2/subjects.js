@@ -260,6 +260,22 @@ export function normalizeDetectorFaceBox(detection, sourceWidth, sourceHeight) {
 }
 
 /**
+ * Normalize a MediaPipe ObjectDetector detection boundingBox (pixel coords) to [0, 1] box.
+ * Only accepts category `'person'` when categoryName is provided.
+ * @param {{ boundingBox?: { originX: number, originY: number, width: number, height: number }, categories?: Array<{ categoryName?: string, score?: number }> }} detection
+ * @param {number} sourceWidth
+ * @param {number} sourceHeight
+ * @returns {{ box: { x: number, y: number, w: number, h: number }, score: number } | null}
+ */
+export function normalizeDetectorPersonBox(detection, sourceWidth, sourceHeight) {
+  const cat = detection?.categories?.[0];
+  if (cat?.categoryName && cat.categoryName.toLowerCase() !== 'person') {
+    return null;
+  }
+  return normalizeDetectorFaceBox(detection, sourceWidth, sourceHeight);
+}
+
+/**
  * Map MediaPipe 33 pose landmarks array to named normalized `{ x, y, v }` dictionary clamped to [0, 1].
  *
  * @param {Array<{ x: number, y: number, visibility?: number, presence?: number }> | null} poseLandmarks
@@ -463,11 +479,13 @@ export function computeScaleAwareVisibility(landmarks2D, frameScale) {
 }
 
 /**
- * Pure multi-person fusion: filters noise poses/faces, runs NMS deduplication,
- * matches faces to poses, counts unmatched valid faces (e.g. occluded 2nd person),
- * and biases primary subject selection toward `prevPrimaryCenter` to avoid jumps.
+ * Pure multi-person fusion: fuses ObjectDetector person boxes, PoseLandmarker skeletons,
+ * and FaceDetector/FaceLandmarker faces; separates small background passersby via
+ * `foregroundHeightRatioMin`; deduplicates via NMS; and biases primary subject selection
+ * toward `prevPrimaryCenter` to avoid jumps.
  *
  * @param {{
+ *   personDetections?: Array<{ boundingBox?: { originX: number, originY: number, width: number, height: number }, categories?: Array<{ categoryName?: string, score?: number }> }>,
  *   poseList?: Array<Array<{ x: number, y: number, visibility?: number, presence?: number }>>,
  *   faceMeshList?: Array<Array<{ x: number, y: number, visibility?: number }>>,
  *   faceBlendList?: Array<any>,
@@ -479,6 +497,7 @@ export function computeScaleAwareVisibility(landmarks2D, frameScale) {
  * }} params
  */
 export function fusePersonDetections({
+  personDetections = [],
   poseList = [],
   faceMeshList = [],
   faceBlendList = [],
@@ -492,7 +511,7 @@ export function fusePersonDetections({
     throw new TypeError('subjectsConfig is required');
   }
 
-  // 1. Filter valid poses
+  // 1. Filter & NMS valid poses
   const candidatePoses = [];
   for (const rawPose of Array.isArray(poseList) ? poseList : []) {
     const map = normalizeLandmarksMap(rawPose);
@@ -534,7 +553,6 @@ export function fusePersonDetections({
     });
   }
 
-  // 2. NMS deduplicate overlapping poses (higher quality wins)
   candidatePoses.sort((a, b) => b.quality - a.quality || b.area - a.area);
   const validPoses = [];
   for (const cand of candidatePoses) {
@@ -550,7 +568,114 @@ export function fusePersonDetections({
     }
   }
 
-  // 3. Collect and filter faces from both FaceLandmarker (mesh) and FaceDetector
+  // 2. Filter & NMS ObjectDetector person boxes
+  const candidatePersonBoxes = [];
+  for (const det of Array.isArray(personDetections) ? personDetections : []) {
+    const norm = normalizeDetectorPersonBox(det, sourceWidth, sourceHeight);
+    if (!norm) continue;
+    if (norm.score < subjectsConfig.minPersonDetectorConfidence) continue;
+    const area = norm.box.w * norm.box.h;
+    if (area < subjectsConfig.minPersonBoxArea || norm.box.h < subjectsConfig.minPersonBoxHeight) {
+      continue;
+    }
+    candidatePersonBoxes.push({
+      box: norm.box,
+      center: boxCenter(norm.box),
+      area,
+      score: norm.score,
+    });
+  }
+  candidatePersonBoxes.sort((a, b) => b.score - a.score || b.area - a.area);
+  const allValidPersonBoxes = [];
+  for (const cand of candidatePersonBoxes) {
+    const dup = allValidPersonBoxes.some(
+      (kept) => computeBoxIoU(cand.box, kept.box) >= subjectsConfig.personNmsIouMax
+    );
+    if (!dup) {
+      allValidPersonBoxes.push(cand);
+    }
+  }
+
+  // 3. Separate foreground subjects from distant background passersby
+  let maxBodyH = 0;
+  for (const b of allValidPersonBoxes) {
+    if (b.box.h > maxBodyH) maxBodyH = b.box.h;
+  }
+  for (const p of validPoses) {
+    if (p.box.h > maxBodyH) maxBodyH = p.box.h;
+  }
+  const minFgHeight = maxBodyH * subjectsConfig.foregroundHeightRatioMin;
+
+  const fgPersonBoxes = [];
+  const bgPersonBoxes = [];
+  for (const b of allValidPersonBoxes) {
+    if (b.box.h >= minFgHeight) {
+      fgPersonBoxes.push(b);
+    } else {
+      bgPersonBoxes.push(b);
+    }
+  }
+
+  // Build foreground person slots starting from detector boxes
+  const fgPeople = fgPersonBoxes.map((b) => ({
+    box: b.box,
+    center: b.center,
+    area: b.area,
+    quality: b.score,
+    pose: null,
+    face: null,
+    fromDetector: true,
+  }));
+
+  // Match valid poses into foreground detector boxes; unmatched poses become standalone slots
+  for (const p of validPoses) {
+    let bestIdx = -1;
+    let bestScore = -Infinity;
+    for (let i = 0; i < fgPeople.length; i += 1) {
+      const slot = fgPeople[i];
+      if (slot.pose !== null) continue;
+      const iou = computeBoxIoU(p.box, slot.box);
+      const inside =
+        p.center.x >= slot.box.x &&
+        p.center.x <= slot.box.x + slot.box.w &&
+        p.center.y >= slot.box.y &&
+        p.center.y <= slot.box.y + slot.box.h;
+      if (iou >= 0.15 || inside) {
+        const matchScore = iou + (inside ? 0.5 : 0);
+        if (matchScore > bestScore) {
+          bestScore = matchScore;
+          bestIdx = i;
+        }
+      }
+    }
+    if (bestIdx >= 0) {
+      fgPeople[bestIdx].pose = p;
+      fgPeople[bestIdx].quality = Math.max(fgPeople[bestIdx].quality, p.quality);
+    } else {
+      const insideBg = bgPersonBoxes.some((bg) => {
+        const iou = computeBoxIoU(p.box, bg.box);
+        const inside =
+          p.center.x >= bg.box.x &&
+          p.center.x <= bg.box.x + bg.box.w &&
+          p.center.y >= bg.box.y &&
+          p.center.y <= bg.box.y + bg.box.h;
+        return iou >= 0.25 || inside;
+      });
+      if (!insideBg) {
+        fgPeople.push({
+          box: p.box,
+          center: p.center,
+          area: p.area,
+          quality: p.quality,
+          pose: p,
+          face: null,
+          fromDetector: false,
+        });
+      }
+    }
+  }
+
+  // 4. Collect and NMS faces from both FaceLandmarker (mesh) and FaceDetector
   const candidateFaces = [];
   const safeMeshList = Array.isArray(faceMeshList) ? faceMeshList : [];
   const safeBlendList = Array.isArray(faceBlendList) ? faceBlendList : [];
@@ -587,7 +712,6 @@ export function fusePersonDetections({
     });
   }
 
-  // 4. NMS deduplicate faces (prefer entries with full mesh, then higher score/area)
   candidateFaces.sort((a, b) => {
     const meshDiff = Number(Boolean(b.mesh)) - Number(Boolean(a.mesh));
     if (meshDiff !== 0) return meshDiff;
@@ -604,22 +728,21 @@ export function fusePersonDetections({
     }
   }
 
-  // 5. Match faces to poses; unmatched valid faces count as additional people
-  const poseMatches = new Array(validPoses.length).fill(null);
+  // 5. Match faces to foreground people; ignore faces inside background passersby;
+  // unmatched foreground faces count as additional people (e.g. occluded 2nd person behind flowers)
   let unmatchedFaceCount = 0;
-  const unmatchedFaces = [];
   const pad = subjectsConfig.facePoseMatchPadding;
 
   for (const face of validFaces) {
     let bestIdx = -1;
     let bestDist = Infinity;
 
-    for (let i = 0; i < validPoses.length; i += 1) {
-      const p = validPoses[i];
-      const expandedX1 = p.box.x - pad;
-      const expandedX2 = p.box.x + p.box.w + pad;
-      const expandedY1 = p.box.y - pad;
-      const expandedUpperY2 = p.box.y + Math.max(p.box.h * 0.55, face.box.h * 1.5) + pad;
+    for (let i = 0; i < fgPeople.length; i += 1) {
+      const slot = fgPeople[i];
+      const expandedX1 = slot.box.x - pad;
+      const expandedX2 = slot.box.x + slot.box.w + pad;
+      const expandedY1 = slot.box.y - pad;
+      const expandedUpperY2 = slot.box.y + Math.max(slot.box.h * 0.55, face.box.h * 1.5) + pad;
 
       const insideUpper =
         face.center.x >= expandedX1 &&
@@ -627,80 +750,78 @@ export function fusePersonDetections({
         face.center.y >= expandedY1 &&
         face.center.y <= expandedUpperY2;
 
-      const headAnchor = p.map.nose || p.center;
+      const headAnchor = slot.pose?.map?.nose || slot.center;
       const d = dist2D(face.center, headAnchor);
-      const poseRadius = Math.max(p.box.w * 0.75, pad * 1.5);
+      const matchRadius = Math.max(slot.box.w * 0.75, pad * 1.5);
 
-      if ((insideUpper || d <= poseRadius) && d < bestDist) {
+      if ((insideUpper || d <= matchRadius) && d < bestDist) {
         bestDist = d;
         bestIdx = i;
       }
     }
 
-    if (bestIdx >= 0 && poseMatches[bestIdx] === null) {
-      poseMatches[bestIdx] = face;
-    } else if (bestIdx >= 0 && poseMatches[bestIdx] !== null) {
-      // Pose already has a closer face; treat distinct non-overlapping face as another person.
-      unmatchedFaceCount += 1;
-      unmatchedFaces.push(face);
+    if (bestIdx >= 0 && fgPeople[bestIdx].face === null) {
+      fgPeople[bestIdx].face = face;
     } else {
-      unmatchedFaceCount += 1;
-      unmatchedFaces.push(face);
+      const insideBg = bgPersonBoxes.some(
+        (bg) =>
+          face.center.x >= bg.box.x - pad * 0.5 &&
+          face.center.x <= bg.box.x + bg.box.w + pad * 0.5 &&
+          face.center.y >= bg.box.y - pad * 0.5 &&
+          face.center.y <= bg.box.y + bg.box.h + pad * 0.5
+      );
+      if (!insideBg) {
+        unmatchedFaceCount += 1;
+        fgPeople.push({
+          box: face.box,
+          center: face.center,
+          area: face.box.w * face.box.h,
+          quality: face.score,
+          pose: null,
+          face,
+          fromDetector: false,
+        });
+      }
     }
   }
 
-  const rawPersonCount = validPoses.length + unmatchedFaceCount;
+  const rawPersonCount = fgPeople.length;
+  const rawDetCount = fgPersonBoxes.length;
+  const backgroundCount = bgPersonBoxes.length;
 
-  // 6. Select primary subject (bias toward prevPrimaryCenter to prevent jumping)
-  let primaryPose = null;
-  let primaryFace = null;
-  let primaryBoxNorm = null;
-  let primaryMap = {};
-
-  if (validPoses.length > 0) {
-    let bestIdx = 0;
+  // 6. Select primary subject (prefer slots with pose landmarks, plus tracking bonus)
+  let primarySlot = null;
+  if (fgPeople.length > 0) {
     let bestRank = -Infinity;
-    for (let i = 0; i < validPoses.length; i += 1) {
-      const p = validPoses[i];
-      let rank = p.area + p.quality * 0.1;
-      if (prevPrimaryCenter && Number.isFinite(prevPrimaryCenter.x) && Number.isFinite(prevPrimaryCenter.y)) {
-        const d = dist2D(p.center, prevPrimaryCenter);
-        if (d <= subjectsConfig.primaryTrackMaxDist) {
+    for (const slot of fgPeople) {
+      let rank = slot.area + slot.quality * 0.1 + (slot.pose ? 0.2 : 0);
+      if (
+        prevPrimaryCenter &&
+        Number.isFinite(prevPrimaryCenter.x) &&
+        Number.isFinite(prevPrimaryCenter.y)
+      ) {
+        if (dist2D(slot.center, prevPrimaryCenter) <= subjectsConfig.primaryTrackMaxDist) {
           rank += subjectsConfig.primaryTrackBonus;
         }
       }
       if (rank > bestRank) {
         bestRank = rank;
-        bestIdx = i;
+        primarySlot = slot;
       }
     }
-    primaryPose = validPoses[bestIdx];
-    primaryFace = poseMatches[bestIdx];
-    primaryBoxNorm = primaryPose.box;
-    primaryMap = primaryPose.map;
-  } else if (unmatchedFaces.length > 0) {
-    let bestFace = unmatchedFaces[0];
-    let bestRank = -Infinity;
-    for (const f of unmatchedFaces) {
-      let rank = f.box.w * f.box.h;
-      if (prevPrimaryCenter && Number.isFinite(prevPrimaryCenter.x) && Number.isFinite(prevPrimaryCenter.y)) {
-        if (dist2D(f.center, prevPrimaryCenter) <= subjectsConfig.primaryTrackMaxDist) {
-          rank += subjectsConfig.primaryTrackBonus;
-        }
-      }
-      if (rank > bestRank) {
-        bestRank = rank;
-        bestFace = f;
-      }
-    }
-    primaryFace = bestFace;
-    primaryBoxNorm = bestFace.box;
   }
+
+  const primaryPose = primarySlot?.pose ?? null;
+  const primaryFace = primarySlot?.face ?? null;
+  const primaryBoxNorm = primaryPose?.box ?? primarySlot?.box ?? null;
+  const primaryMap = primaryPose?.map ?? {};
 
   return {
     rawPersonCount,
+    rawDetCount,
     rawPoseCount: validPoses.length,
     rawFaceCount: validFaces.length,
+    backgroundCount,
     unmatchedFaceCount,
     primaryPose,
     primaryFace,
@@ -1106,7 +1227,12 @@ export function detectObjectiveFaceIssues({
 }
 
 /**
- * Lazy-loaded MediaPipe Tasks Vision wrapper for 2D Pose (full) + optional FaceDetector + FaceLandmarker.
+ * Lazy-loaded MediaPipe Tasks Vision wrapper using a staggered single-model budget per tick:
+ * - Stage A (`scan`): ObjectDetector (INT8 person) + FaceDetector (blaze_face_full_range)
+ * - Stage B (`pose`): PoseLandmarker (lite, numPoses=1)
+ * - Stage C (`face_mesh`): FaceLandmarker (numFaces=1, portrait + 1 person + large face only)
+ * - Stage `cached`: zero AI overhead between intervals
+ *
  * Never throws from `load()` or `detect()`; falls back cleanly on offline/WebGL failure.
  */
 export class SubjectDetector {
@@ -1122,26 +1248,40 @@ export class SubjectDetector {
     this.status = 'idle';
     /** @type {string | null} */
     this.error = null;
-    this.poseLandmarker = null;
+    this.personDetector = null;
     this.faceDetector = null;
+    this.poseLandmarker = null;
     this.faceLandmarker = null;
     this.lastFaceBoxNorm = null;
     this.loadPromise = null;
     this.lastTimestampMs = -1;
+    this._lastVideoTs = -1;
     this._prevPrimaryCenter = null;
     this._generation = 0;
+    this._clearDetectionCaches();
   }
 
-  /** Reset primary subject tracking state (call on camera flip / source switch). */
+  _clearDetectionCaches() {
+    this._cachedPersonDetections = [];
+    this._cachedFaceDetections = [];
+    this._cachedPoseList = [];
+    this._cachedFaceMeshList = [];
+    this._cachedFaceBlendList = [];
+    this._lastScanMs = -Infinity;
+    this._lastPoseMs = -Infinity;
+    this._lastFaceMeshMs = -Infinity;
+  }
+
+  /** Reset primary subject tracking state and all staggered detection caches. */
   resetTracking() {
     this._prevPrimaryCenter = null;
     this.lastFaceBoxNorm = null;
+    this._clearDetectionCaches();
   }
 
   /**
-   * Dynamically load `@mediapipe/tasks-vision`, resolve WASM, and initialize PoseLandmarker
-   * plus optional FaceDetector and FaceLandmarker. Tries configured `delegate` first (`GPU`),
-   * retries `CPU` on failure, never throws.
+   * Dynamically load `@mediapipe/tasks-vision`, resolve WASM, and initialize independent models.
+   * Remains `'ready'` as long as at least one of `personDetector` or `poseLandmarker` loads.
    * @returns {Promise<boolean>}
    */
   async load() {
@@ -1153,88 +1293,139 @@ export class SubjectDetector {
     this.error = null;
 
     this.loadPromise = (async () => {
-      let createdPose = null;
+      let createdPerson = null;
       let createdFaceDet = null;
+      let createdPose = null;
       let createdFace = null;
 
       try {
         const vision = await import('@mediapipe/tasks-vision');
-        const { FilesetResolver, PoseLandmarker, FaceLandmarker, FaceDetector } = vision;
+        const {
+          FilesetResolver,
+          ObjectDetector,
+          FaceDetector,
+          PoseLandmarker,
+          FaceLandmarker,
+        } = vision;
         const fileset = await FilesetResolver.forVisionTasks(this.subjectsConfig.wasmBaseUrl);
+        const s = this.subjectsConfig;
 
-        const initWithDelegate = async (delegate) => {
-          const s = this.subjectsConfig;
-          const pose = await PoseLandmarker.createFromOptions(fileset, {
-            baseOptions: { modelAssetPath: s.poseModelUrl, delegate },
-            runningMode: 'VIDEO',
-            numPoses: s.numPoses,
-            minPoseDetectionConfidence: s.minPoseDetectionConfidence,
-            minPosePresenceConfidence: s.minPosePresenceConfidence,
-            minTrackingConfidence: s.minTrackingConfidence,
-          });
-
-          let faceDet = null;
-          if (FaceDetector && s.faceDetectorModelUrl) {
+        // 1. One-shot person scanner (INT8 EfficientDet-Lite0, CPU/XNNPACK preferred on Safari iOS)
+        if (ObjectDetector && s.personModelUrl) {
+          const tryPerson = async (delegate) =>
+            ObjectDetector.createFromOptions(fileset, {
+              baseOptions: { modelAssetPath: s.personModelUrl, delegate },
+              runningMode: 'IMAGE',
+              categoryAllowlist: ['person'],
+              maxResults: s.maxPersonDetections,
+              scoreThreshold: s.minPersonDetectorConfidence,
+            });
+          const primaryDel = s.personDetectorDelegate || 'CPU';
+          try {
+            createdPerson = await tryPerson(primaryDel);
+          } catch {
             try {
-              faceDet = await FaceDetector.createFromOptions(fileset, {
-                baseOptions: { modelAssetPath: s.faceDetectorModelUrl, delegate },
-                runningMode: 'VIDEO',
-                minDetectionConfidence: s.minFaceDetectorConfidence,
-                minSuppressionThreshold: s.faceDetectorSuppressionThreshold,
-              });
+              createdPerson = await tryPerson(primaryDel === 'CPU' ? 'GPU' : 'CPU');
             } catch {
-              faceDet = null;
+              createdPerson = null;
             }
           }
+        }
 
-          let face = null;
-          if (FaceLandmarker && s.faceModelUrl) {
+        // 2. Full-range FaceDetector (covers 0.5m-5m+ for full-body shots)
+        if (FaceDetector && s.faceDetectorModelUrl) {
+          const tryFaceDet = async (delegate) =>
+            FaceDetector.createFromOptions(fileset, {
+              baseOptions: { modelAssetPath: s.faceDetectorModelUrl, delegate },
+              runningMode: 'IMAGE',
+              minDetectionConfidence: s.minFaceDetectorConfidence,
+              minSuppressionThreshold: s.faceDetectorSuppressionThreshold,
+            });
+          const primaryDel = s.personDetectorDelegate || 'CPU';
+          try {
+            createdFaceDet = await tryFaceDet(primaryDel);
+          } catch {
             try {
-              face = await FaceLandmarker.createFromOptions(fileset, {
-                baseOptions: { modelAssetPath: s.faceModelUrl, delegate },
-                runningMode: 'VIDEO',
-                numFaces: s.numFaces,
-                minFaceDetectionConfidence: s.minFaceDetectionConfidence,
-                minFacePresenceConfidence: s.minFacePresenceConfidence,
-                minTrackingConfidence: s.minTrackingConfidence,
-                outputFaceBlendshapes: true,
-              });
+              createdFaceDet = await tryFaceDet(primaryDel === 'CPU' ? 'GPU' : 'CPU');
             } catch {
-              face = null;
+              createdFaceDet = null;
             }
           }
-          return { pose, faceDet, face };
-        };
+        }
 
-        const preferredDelegate = this.subjectsConfig.delegate || 'GPU';
-        try {
-          const result = await initWithDelegate(preferredDelegate);
-          createdPose = result.pose;
-          createdFaceDet = result.faceDet;
-          createdFace = result.face;
-        } catch (primaryErr) {
-          if (preferredDelegate === 'CPU') throw primaryErr;
-          const fallbackResult = await initWithDelegate('CPU');
-          createdPose = fallbackResult.pose;
-          createdFaceDet = fallbackResult.faceDet;
-          createdFace = fallbackResult.face;
+        // 3. Lightweight single-person PoseLandmarker
+        if (PoseLandmarker && s.poseModelUrl) {
+          const tryPose = async (delegate) =>
+            PoseLandmarker.createFromOptions(fileset, {
+              baseOptions: { modelAssetPath: s.poseModelUrl, delegate },
+              runningMode: 'VIDEO',
+              numPoses: s.numPoses,
+              minPoseDetectionConfidence: s.minPoseDetectionConfidence,
+              minPosePresenceConfidence: s.minPosePresenceConfidence,
+              minTrackingConfidence: s.minTrackingConfidence,
+            });
+          const preferredDelegate = s.delegate || 'GPU';
+          try {
+            createdPose = await tryPose(preferredDelegate);
+          } catch {
+            if (preferredDelegate !== 'CPU') {
+              try {
+                createdPose = await tryPose('CPU');
+              } catch {
+                createdPose = null;
+              }
+            }
+          }
+        }
+
+        // 4. Optional single-face FaceLandmarker (only invoked on portrait single-person close faces)
+        if (FaceLandmarker && s.faceModelUrl) {
+          const tryFaceMesh = async (delegate) =>
+            FaceLandmarker.createFromOptions(fileset, {
+              baseOptions: { modelAssetPath: s.faceModelUrl, delegate },
+              runningMode: 'VIDEO',
+              numFaces: s.numFaces,
+              minFaceDetectionConfidence: s.minFaceDetectionConfidence,
+              minFacePresenceConfidence: s.minFacePresenceConfidence,
+              minTrackingConfidence: s.minTrackingConfidence,
+              outputFaceBlendshapes: true,
+            });
+          const preferredDelegate = s.delegate || 'GPU';
+          try {
+            createdFace = await tryFaceMesh(preferredDelegate);
+          } catch {
+            if (preferredDelegate !== 'CPU') {
+              try {
+                createdFace = await tryFaceMesh('CPU');
+              } catch {
+                createdFace = null;
+              }
+            }
+          }
+        }
+
+        if (!createdPerson && !createdPose) {
+          throw new Error('Không tải được model đếm người hoặc PoseLandmarker');
         }
 
         if (myGen !== this._generation) {
-          createdPose?.close?.();
+          createdPerson?.close?.();
           createdFaceDet?.close?.();
+          createdPose?.close?.();
           createdFace?.close?.();
           return false;
         }
 
-        this.poseLandmarker = createdPose;
+        this.personDetector = createdPerson;
         this.faceDetector = createdFaceDet;
+        this.poseLandmarker = createdPose;
         this.faceLandmarker = createdFace;
         this.status = 'ready';
         return true;
       } catch (err) {
-        createdPose?.close?.();
+        createdPerson?.close?.();
         createdFaceDet?.close?.();
+        createdPose?.close?.();
         createdFace?.close?.();
         if (myGen === this._generation) {
           this.error = err instanceof Error ? err.message : String(err);
@@ -1251,22 +1442,34 @@ export class SubjectDetector {
     return this.loadPromise;
   }
 
+  _nextVideoTs(ts) {
+    const safe = Number.isFinite(ts) && ts > this._lastVideoTs ? ts : this._lastVideoTs + 1;
+    this._lastVideoTs = safe;
+    return safe;
+  }
+
   /**
-   * Run 2D pose + face detection, fuse detections, and return Schema 14.3 `subjects`,
-   * `faceBoxNorm`, and `diagnostics` separately.
+   * Run at most ONE staggered AI stage per tick, fuse cached detections, and return
+   * Schema 14.3 `subjects`, `faceBoxNorm`, and `diagnostics` separately.
    *
    * @param {any} imageSource Video/Canvas/ImageBitmap frame source matching cropped/zoomed view
    * @param {number} timestampMs
-   * @returns {{ subjects: ReturnType<typeof createEmptySubjects>, faceBoxNorm: { x: number, y: number, w: number, h: number } | null, diagnostics: Record<string, number> }}
+   * @param {{ mode?: string, forceScan?: boolean }} [options={}]
    */
-  detectWithFaceBox(imageSource, timestampMs) {
-    if (this.status !== 'ready' || !imageSource || !this.poseLandmarker) {
+  detectWithFaceBox(imageSource, timestampMs, options = {}) {
+    const emptyDiag = {
+      rawPersonCount: 0,
+      rawDetCount: 0,
+      rawPoseCount: 0,
+      rawFaceCount: 0,
+      backgroundCount: 0,
+      unmatchedFaceCount: 0,
+      lastStage: 'cached',
+    };
+
+    if (this.status !== 'ready' || !imageSource || (!this.personDetector && !this.poseLandmarker)) {
       this.lastFaceBoxNorm = null;
-      return {
-        subjects: createEmptySubjects(),
-        faceBoxNorm: null,
-        diagnostics: { rawPersonCount: 0, rawPoseCount: 0, rawFaceCount: 0, unmatchedFaceCount: 0 },
-      };
+      return { subjects: createEmptySubjects(), faceBoxNorm: null, diagnostics: emptyDiag };
     }
 
     try {
@@ -1276,95 +1479,152 @@ export class SubjectDetector {
           : this.lastTimestampMs + 1;
       this.lastTimestampMs = safeTs;
 
+      const s = this.subjectsConfig;
+      const mode = options?.mode || 'general';
       const sourceWidth = imageSource.width || imageSource.videoWidth || 0;
       const sourceHeight = imageSource.height || imageSource.videoHeight || 0;
       const aspectRatio = sourceWidth > 0 && sourceHeight > 0 ? sourceWidth / sourceHeight : 1;
 
-      const poseResult = this.poseLandmarker.detectForVideo(imageSource, safeTs);
-      const poseList = Array.isArray(poseResult?.landmarks) ? poseResult.landmarks : [];
+      const hasScanner = Boolean(this.personDetector || this.faceDetector);
+      const scanDue =
+        hasScanner &&
+        (Boolean(options?.forceScan) ||
+          this._lastScanMs === -Infinity ||
+          safeTs - this._lastScanMs >= s.personScanIntervalMs);
 
-      const faceDetResult = this.faceDetector
-        ? this.faceDetector.detectForVideo(imageSource, safeTs)
-        : null;
-      const faceDetections = Array.isArray(faceDetResult?.detections) ? faceDetResult.detections : [];
+      const quickCachedFg = hasScanner
+        ? this._cachedPersonDetections.length > 0 || this._cachedFaceDetections.length > 0
+        : true;
+      const quickFgCount = this._cachedPersonDetections.length || this._cachedFaceDetections.length;
 
-      // Skip expensive FaceLandmarker when FaceDetector is active and no face is large enough.
-      let shouldRunFaceMesh = Boolean(this.faceLandmarker);
-      if (shouldRunFaceMesh && this.faceDetector) {
-        const hasLargeDetectorFace = faceDetections.some((d) => {
+      let lastStage = 'cached';
+
+      if (scanDue) {
+        // Stage A: one-shot person + full-range face scan
+        if (this.personDetector) {
+          const pRes = this.personDetector.detect(imageSource);
+          this._cachedPersonDetections = Array.isArray(pRes?.detections) ? pRes.detections : [];
+        }
+        if (this.faceDetector) {
+          const fRes = this.faceDetector.detect(imageSource);
+          this._cachedFaceDetections = Array.isArray(fRes?.detections) ? fRes.detections : [];
+        }
+        this._lastScanMs = safeTs;
+        lastStage = 'scan';
+
+        if (this._cachedPersonDetections.length === 0 && this._cachedFaceDetections.length === 0) {
+          this._cachedPoseList = [];
+          this._cachedFaceMeshList = [];
+          this._cachedFaceBlendList = [];
+        }
+      } else if (
+        this.poseLandmarker &&
+        (this._lastPoseMs === -Infinity || safeTs - this._lastPoseMs >= s.poseIntervalMs) &&
+        quickCachedFg &&
+        (mode === 'portrait' || quickFgCount <= 1)
+      ) {
+        // Stage B: lightweight single-person pose landmarking
+        const vTs = this._nextVideoTs(safeTs);
+        const poseResult = this.poseLandmarker.detectForVideo(imageSource, vTs);
+        this._cachedPoseList = Array.isArray(poseResult?.landmarks) ? poseResult.landmarks : [];
+        this._lastPoseMs = safeTs;
+        lastStage = 'pose';
+      } else if (
+        this.faceLandmarker &&
+        mode === 'portrait' &&
+        quickFgCount === 1 &&
+        (this._lastFaceMeshMs === -Infinity || safeTs - this._lastFaceMeshMs >= s.faceMeshIntervalMs)
+      ) {
+        const hasLargeDetectorFace = this._cachedFaceDetections.some((d) => {
           const norm = normalizeDetectorFaceBox(d, sourceWidth, sourceHeight);
-          return norm && norm.box.h >= this.subjectsConfig.minFaceMeshHeight;
+          return norm && norm.box.h >= s.minFaceMeshHeight;
         });
-        const hasLargePoseFace = poseList.some((p) => {
-          const box = computeFaceBox(p, this.subjectsConfig);
-          return box && box.h >= this.subjectsConfig.minFaceMeshHeight;
+        const hasLargePoseFace = this._cachedPoseList.some((p) => {
+          const box = computeFaceBox(p, s);
+          return box && box.h >= s.minFaceMeshHeight;
         });
-        shouldRunFaceMesh = hasLargeDetectorFace || hasLargePoseFace;
+        if (hasLargeDetectorFace || hasLargePoseFace || !this.faceDetector) {
+          // Stage C: detailed FaceLandmarker only for portrait single close subject
+          const vTs = this._nextVideoTs(safeTs);
+          const faceResult = this.faceLandmarker.detectForVideo(imageSource, vTs);
+          this._cachedFaceMeshList = Array.isArray(faceResult?.faceLandmarks)
+            ? faceResult.faceLandmarks
+            : [];
+          this._cachedFaceBlendList = Array.isArray(faceResult?.faceBlendshapes)
+            ? faceResult.faceBlendshapes
+            : [];
+          this._lastFaceMeshMs = safeTs;
+          lastStage = 'face_mesh';
+        }
       }
 
-      const faceResult = shouldRunFaceMesh
-        ? this.faceLandmarker.detectForVideo(imageSource, safeTs)
-        : null;
-      const faceMeshList = Array.isArray(faceResult?.faceLandmarks) ? faceResult.faceLandmarks : [];
-      const faceBlendList = Array.isArray(faceResult?.faceBlendshapes) ? faceResult.faceBlendshapes : [];
+      // Drop stale face mesh when leaving portrait or when multiple people are present
+      if (mode !== 'portrait' || quickFgCount !== 1) {
+        this._cachedFaceMeshList = [];
+        this._cachedFaceBlendList = [];
+      }
 
       const fused = fusePersonDetections({
-        poseList,
-        faceMeshList,
-        faceBlendList,
-        faceDetections,
+        personDetections: this._cachedPersonDetections,
+        poseList: this._cachedPoseList,
+        faceMeshList: this._cachedFaceMeshList,
+        faceBlendList: this._cachedFaceBlendList,
+        faceDetections: this._cachedFaceDetections,
         sourceWidth,
         sourceHeight,
         prevPrimaryCenter: this._prevPrimaryCenter,
-        subjectsConfig: this.subjectsConfig,
+        subjectsConfig: s,
       });
 
       this._prevPrimaryCenter = fused.primaryCenter;
 
+      const diagnostics = {
+        rawPersonCount: fused.rawPersonCount,
+        rawDetCount: fused.rawDetCount,
+        rawPoseCount: fused.rawPoseCount,
+        rawFaceCount: fused.rawFaceCount,
+        backgroundCount: fused.backgroundCount,
+        unmatchedFaceCount: fused.unmatchedFaceCount,
+        lastStage,
+      };
+
       if (fused.rawPersonCount === 0) {
         this.lastFaceBoxNorm = null;
-        return {
-          subjects: createEmptySubjects(),
-          faceBoxNorm: null,
-          diagnostics: {
-            rawPersonCount: 0,
-            rawPoseCount: 0,
-            rawFaceCount: 0,
-            unmatchedFaceCount: 0,
-          },
-        };
+        return { subjects: createEmptySubjects(), faceBoxNorm: null, diagnostics };
       }
 
       const bestMap = fused.primaryMap;
       const bestBox = fused.primaryBoxNorm;
       const faceBoxNorm = fused.faceBoxNorm;
-      const clippedJoints = detectClippedJoints({
-        landmarks2D: bestMap,
-        subjectsConfig: this.subjectsConfig,
-      });
+      const hasLandmarks = Object.keys(bestMap).length > 0;
+
+      const clippedJoints = hasLandmarks
+        ? detectClippedJoints({ landmarks2D: bestMap, subjectsConfig: s })
+        : [];
       const frameScale = inferFrameScale({
         boxNorm: bestBox,
         faceBoxNorm,
         clippedJoints,
-        landmarks2D: bestMap,
-        subjectsConfig: this.subjectsConfig,
+        landmarks2D: hasLandmarks ? bestMap : null,
+        subjectsConfig: s,
       });
-      const postureBase = inferPostureBase({
-        landmarks2D: bestMap,
-        frameScale,
-        aspectRatio,
-        subjectsConfig: this.subjectsConfig,
-      });
+      const postureBase = hasLandmarks
+        ? inferPostureBase({
+            landmarks2D: bestMap,
+            frameScale,
+            aspectRatio,
+            subjectsConfig: s,
+          })
+        : null;
       const faceIssues = detectObjectiveFaceIssues({
         faceLandmarks: fused.primaryFace?.mesh ?? null,
         faceBlendshapes: fused.primaryFace?.blend ?? null,
-        poseLandmarks2D: Object.keys(bestMap).length > 0 ? bestMap : null,
-        subjectsConfig: this.subjectsConfig,
+        poseLandmarks2D: hasLandmarks ? bestMap : null,
+        subjectsConfig: s,
       });
-      const avgVisibility =
-        Object.keys(bestMap).length > 0
-          ? computeScaleAwareVisibility(bestMap, frameScale)
-          : fused.primaryFace?.score ?? 0;
+      const avgVisibility = hasLandmarks
+        ? computeScaleAwareVisibility(bestMap, frameScale)
+        : fused.primaryFace?.score ?? fused.primaryPose?.quality ?? 0.6;
 
       this.lastFaceBoxNorm = faceBoxNorm;
       return {
@@ -1379,22 +1639,13 @@ export class SubjectDetector {
           landmarks2D: bestMap,
         },
         faceBoxNorm,
-        diagnostics: {
-          rawPersonCount: fused.rawPersonCount,
-          rawPoseCount: fused.rawPoseCount,
-          rawFaceCount: fused.rawFaceCount,
-          unmatchedFaceCount: fused.unmatchedFaceCount,
-        },
+        diagnostics,
       };
     } catch (err) {
       this.error = err instanceof Error ? err.message : String(err);
       this.status = 'fallback';
       this.lastFaceBoxNorm = null;
-      return {
-        subjects: createEmptySubjects(),
-        faceBoxNorm: null,
-        diagnostics: { rawPersonCount: 0, rawPoseCount: 0, rawFaceCount: 0, unmatchedFaceCount: 0 },
-      };
+      return { subjects: createEmptySubjects(), faceBoxNorm: null, diagnostics: emptyDiag };
     }
   }
 
@@ -1402,10 +1653,11 @@ export class SubjectDetector {
    * Detect subjects and return strict Schema 14.3 `subjects` object.
    * @param {any} imageSource
    * @param {number} timestampMs
+   * @param {{ mode?: string, forceScan?: boolean }} [options={}]
    * @returns {ReturnType<typeof createEmptySubjects>}
    */
-  detect(imageSource, timestampMs) {
-    return this.detectWithFaceBox(imageSource, timestampMs).subjects;
+  detect(imageSource, timestampMs, options = {}) {
+    return this.detectWithFaceBox(imageSource, timestampMs, options).subjects;
   }
 
   /** @returns {'idle' | 'loading' | 'ready' | 'fallback'} */
@@ -1418,10 +1670,10 @@ export class SubjectDetector {
     return this.error;
   }
 
-  /** Release MediaPipe landmarker resources cleanly. */
+  /** Release MediaPipe model resources cleanly. */
   close() {
     this._generation += 1;
-    for (const key of ['poseLandmarker', 'faceDetector', 'faceLandmarker']) {
+    for (const key of ['personDetector', 'faceDetector', 'poseLandmarker', 'faceLandmarker']) {
       try {
         this[key]?.close?.();
       } catch {
@@ -1431,8 +1683,10 @@ export class SubjectDetector {
     }
     this.lastFaceBoxNorm = null;
     this._prevPrimaryCenter = null;
+    this._clearDetectionCaches();
     this.loadPromise = null;
     this.lastTimestampMs = -1;
+    this._lastVideoTs = -1;
     this.status = 'idle';
   }
 }

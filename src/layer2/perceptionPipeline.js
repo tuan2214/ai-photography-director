@@ -146,11 +146,15 @@ export class PerceptionPipeline {
     this.lastPrimaryCenter = null;
     this.lastDiagnostics = {
       rawPersonCount: 0,
+      rawDetCount: 0,
       rawPoseCount: 0,
       rawFaceCount: 0,
+      backgroundCount: 0,
       unmatchedFaceCount: 0,
       dropoutMisses: 0,
       stablePersonCount: 0,
+      isCrowd: false,
+      lastStage: 'cached',
     };
   }
 
@@ -257,19 +261,31 @@ export class PerceptionPipeline {
   _smoothSubjects(raw, timestampMs, rawDiagnostics = null) {
     const sc = this.config.subjects;
     const rawCount = raw?.personCount ?? 0;
+    const stage = rawDiagnostics?.lastStage ?? null;
+    const isFreshScan = !stage || stage === 'scan';
+    const isFreshZero = !stage || stage === 'scan' || stage === 'pose';
+
+    const buildDiag = (stableCount, misses) => ({
+      rawPersonCount: rawCount,
+      rawDetCount: rawDiagnostics?.rawDetCount ?? 0,
+      rawPoseCount: rawDiagnostics?.rawPoseCount ?? 0,
+      rawFaceCount: rawDiagnostics?.rawFaceCount ?? 0,
+      backgroundCount: rawDiagnostics?.backgroundCount ?? 0,
+      unmatchedFaceCount: rawDiagnostics?.unmatchedFaceCount ?? 0,
+      dropoutMisses: misses,
+      stablePersonCount: stableCount,
+      isCrowd: stableCount >= sc.crowdCountThreshold,
+      lastStage: stage ?? 'cached',
+    });
 
     if (!raw || rawCount === 0) {
-      if (this.lastStableSubjects && this.stablePersonCount > 0 && this.dropoutMisses + 1 < sc.dropoutGraceFrames) {
-        this.dropoutMisses += 1;
-        this.lastDiagnostics = {
-          rawPersonCount: 0,
-          rawPoseCount: rawDiagnostics?.rawPoseCount ?? 0,
-          rawFaceCount: rawDiagnostics?.rawFaceCount ?? 0,
-          unmatchedFaceCount: rawDiagnostics?.unmatchedFaceCount ?? 0,
-          dropoutMisses: this.dropoutMisses,
-          stablePersonCount: this.stablePersonCount,
-        };
-        return cloneSubjects(this.lastStableSubjects);
+      if (this.lastStableSubjects && this.stablePersonCount > 0) {
+        const nextMisses = isFreshZero ? this.dropoutMisses + 1 : this.dropoutMisses;
+        if (nextMisses < sc.dropoutGraceFrames) {
+          this.dropoutMisses = nextMisses;
+          this.lastDiagnostics = buildDiag(this.stablePersonCount, this.dropoutMisses);
+          return cloneSubjects(this.lastStableSubjects);
+        }
       }
 
       this.smoothAvgVisibility = null;
@@ -281,34 +297,35 @@ export class PerceptionPipeline {
       this.dropoutMisses = 0;
       this.lastStableSubjects = null;
       this.lastPrimaryCenter = null;
-      this.lastDiagnostics = {
-        rawPersonCount: 0,
-        rawPoseCount: rawDiagnostics?.rawPoseCount ?? 0,
-        rawFaceCount: rawDiagnostics?.rawFaceCount ?? 0,
-        unmatchedFaceCount: rawDiagnostics?.unmatchedFaceCount ?? 0,
-        dropoutMisses: 0,
-        stablePersonCount: 0,
-      };
+      this.lastDiagnostics = buildDiag(0, 0);
       return emptySubjects();
     }
 
     // Active detection received -> reset dropout counter
     this.dropoutMisses = 0;
 
-    // 1. Sliding consensus window for personCount (fast lock-on from 0, confirmed transitions thereafter)
-    this.countWindow.push(rawCount);
-    while (this.countWindow.length > sc.personCountWindowSize) {
-      this.countWindow.shift();
-    }
+    // 1. Scan-gated consensus window for personCount (fast lock-on from 0, crowd-safe transitions)
     if (this.stablePersonCount === 0) {
+      this.countWindow.push(rawCount);
       this.stablePersonCount = rawCount;
-    } else if (rawCount !== this.stablePersonCount) {
-      let occurrences = 0;
-      for (const c of this.countWindow) {
-        if (c === rawCount) occurrences += 1;
+    } else if (isFreshScan) {
+      this.countWindow.push(rawCount);
+      while (this.countWindow.length > sc.personCountWindowSize) {
+        this.countWindow.shift();
       }
-      if (occurrences >= sc.countConfirmFrames) {
-        this.stablePersonCount = rawCount;
+      if (rawCount !== this.stablePersonCount) {
+        const isCrowdTransition =
+          this.stablePersonCount >= sc.crowdCountThreshold || rawCount >= sc.crowdCountThreshold;
+        const requiredConfirm = isCrowdTransition
+          ? Math.max(sc.countConfirmFrames, sc.crowdConfirmScans)
+          : sc.countConfirmFrames;
+        let occurrences = 0;
+        for (const c of this.countWindow) {
+          if (c === rawCount) occurrences += 1;
+        }
+        if (occurrences >= requiredConfirm) {
+          this.stablePersonCount = rawCount;
+        }
       }
     }
 
@@ -362,14 +379,7 @@ export class PerceptionPipeline {
     };
 
     this.lastStableSubjects = cloneSubjects(stabilized);
-    this.lastDiagnostics = {
-      rawPersonCount: rawCount,
-      rawPoseCount: rawDiagnostics?.rawPoseCount ?? 0,
-      rawFaceCount: rawDiagnostics?.rawFaceCount ?? 0,
-      unmatchedFaceCount: rawDiagnostics?.unmatchedFaceCount ?? 0,
-      dropoutMisses: 0,
-      stablePersonCount: this.stablePersonCount,
-    };
+    this.lastDiagnostics = buildDiag(this.stablePersonCount, 0);
 
     return stabilized;
   }
@@ -380,7 +390,8 @@ export class PerceptionPipeline {
    * @param {{
    *   frameMeta: { timestampMs: number, cameraResetSeq?: number, analysisSize?: { width?: number, height?: number }, imu?: Record<string, any> },
    *   imageData?: { width: number, height: number, data: ArrayLike<number> } | null,
-   *   imageSource?: any | null
+   *   imageSource?: any | null,
+   *   mode?: string
    * }} params
    * @returns {{
    *   timestampMs: number,
@@ -389,7 +400,7 @@ export class PerceptionPipeline {
    *   subjects: Record<string, any>
    * }}
    */
-  analyze({ frameMeta, imageData = null, imageSource = null }) {
+  analyze({ frameMeta, imageData = null, imageSource = null, mode = 'general' }) {
     const resetSeq = frameMeta?.cameraResetSeq ?? 0;
     if (this.lastResetSeq !== null && resetSeq !== this.lastResetSeq) {
       this.reset();
@@ -404,12 +415,12 @@ export class PerceptionPipeline {
     let rawDiagnostics = null;
     if (this.subjectDetector && imageSource) {
       if (typeof this.subjectDetector.detectWithFaceBox === 'function') {
-        const res = this.subjectDetector.detectWithFaceBox(imageSource, timestampMs);
+        const res = this.subjectDetector.detectWithFaceBox(imageSource, timestampMs, { mode });
         rawSubjects = res?.subjects ?? emptySubjects();
         faceBoxNorm = res?.faceBoxNorm ?? null;
         rawDiagnostics = res?.diagnostics ?? null;
       } else if (typeof this.subjectDetector.detect === 'function') {
-        rawSubjects = this.subjectDetector.detect(imageSource, timestampMs) ?? emptySubjects();
+        rawSubjects = this.subjectDetector.detect(imageSource, timestampMs, { mode }) ?? emptySubjects();
       }
       if (!faceBoxNorm && rawSubjects.personCount > 0) {
         faceBoxNorm = computeFaceBox(rawSubjects.landmarks2D, this.config.subjects);
