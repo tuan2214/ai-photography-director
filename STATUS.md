@@ -1,0 +1,18 @@
+# Trạng thái dự án (Tầng 1)
+
+Cập nhật lần cuối: `2026-12-25`
+
+| Bước | Nội dung | Trạng thái | Ghi chú |
+| --- | --- | --- | --- |
+| Việc 1 | Tạo dự án Vite với JavaScript thuần, không framework | **Đã xong** | Chưa kiểm tra trên máy Windows cục bộ |
+| Việc 2 | Đưa lên Cloudflare Pages để có HTTPS | Chờ thực hiện | Bước tiếp theo |
+| Việc 3 | Màn hình đầu có nút "Bắt đầu", xin quyền camera & cảm biến | Chưa bắt đầu | |
+| Việc 4 | Hiện camera sau lên thẻ `video`, thêm `canvas` trong suốt phía trên | Chưa bắt đầu | |
+| Việc 5 | Xin độ phân giải cao nhất, hiện mức thực tế ở bảng gỡ lỗi | Chưa bắt đầu | |
+| Việc 6 | Đọc cảm biến nghiêng (IMU), vẽ đường chân trời xanh khi thẳng | Chưa bắt đầu | |
+| Việc 7 | Vòng lặp khung hình: vẽ mỗi khung, phân tích nặng 5–10 lần/giây | Chưa bắt đầu | |
+| Việc 8 | Tệp cấu hình, đổi tỉ lệ khung, zoom số dự phòng, lật cam sau/trước | Chưa bắt đầu | |
+| Việc 9 | PWA: manifest, service worker cache, báo "có bản mới" | Chưa bắt đầu | |
+| Việc 10 | Chụp & lưu ảnh (iPhone Share / Android ImageCapture), giữ độ phân giải gốc | Chưa bắt đầu | |
+
+> **Lưu ý:** Chưa viết code tính năng nào. Chỉ chuẩn bị khung dự án và tài liệu phối hợp giữa 2 máy.
