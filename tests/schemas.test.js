@@ -200,4 +200,22 @@ test('validateConfig and validateVideoRules reject malformed payloads', () => {
   const badTorsoRatio = structuredClone(config);
   badTorsoRatio.pose.nominalShoulderTorsoRatio = 0;
   assert.equal(validateConfig(badTorsoRatio).valid, false);
+
+  const badSubjectDim = structuredClone(config);
+  badSubjectDim.camera.subjectMaxDim = 0;
+  assert.equal(validateConfig(badSubjectDim).valid, false);
+
+  const badWindow = structuredClone(config);
+  badWindow.subjects.personCountWindowSize = 0;
+  assert.equal(validateConfig(badWindow).valid, false);
+
+  const badNaturalWeights = structuredClone(config);
+  badNaturalWeights.pose.naturalScoreWeights = {
+    shoulderAngle: 0,
+    armRelaxation: 0,
+    headBalance: 0,
+    torsoStability: 0,
+    lowerBodyBalance: 0,
+  };
+  assert.equal(validateConfig(badNaturalWeights).valid, false);
 });

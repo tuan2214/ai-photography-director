@@ -807,6 +807,7 @@ export function validateConfig(obj) {
       'idealHeight',
       'analysisWidth',
       'analysisHeight',
+      'subjectMaxDim',
       'sampleWidth',
       'sampleHeight',
     ]) {
@@ -1008,19 +1009,73 @@ export function validateConfig(obj) {
   }
 
   if (isPlainObject(obj.subjects)) {
-    for (const k of ['wasmBaseUrl', 'poseModelUrl', 'faceModelUrl']) {
-      if (!isNonEmptyString(obj.subjects[k])) {
+    const s = obj.subjects;
+    for (const k of ['wasmBaseUrl', 'poseModelUrl', 'faceModelUrl', 'faceDetectorModelUrl']) {
+      if (!isNonEmptyString(s[k])) {
         errors.push(`subjects.${k} must be a non-empty string`);
+      }
+    }
+    for (const k of ['numPoses', 'numFaces', 'minValidPoseJoints', 'personCountWindowSize', 'countConfirmFrames', 'dropoutGraceFrames', 'stateVoteWindowSize']) {
+      if (!Number.isInteger(s[k]) || s[k] < 1) {
+        errors.push(`subjects.${k} must be an integer >= 1`);
+      }
+    }
+    for (const k of [
+      'minPoseDetectionConfidence',
+      'minPosePresenceConfidence',
+      'minTrackingConfidence',
+      'minFaceDetectionConfidence',
+      'minFacePresenceConfidence',
+      'minFaceDetectorConfidence',
+      'faceDetectorSuppressionThreshold',
+      'minJointVisibility',
+      'minPoseBoxJointVisibility',
+      'poseNmsIouMax',
+      'faceNmsIouMax',
+      'minLowerBodyVisibility',
+      'minPostureJointVisibility',
+      'smoothingAlpha',
+    ]) {
+      if (!inRange(s[k], 0, 1)) {
+        errors.push(`subjects.${k} must be in [0, 1]`);
       }
     }
     for (const k of [
       'faceBoxFallbackHeightRatio',
       'faceBoxFallbackPadXRatio',
       'faceBoxFallbackPadYRatio',
+      'minPersonBoxArea',
+      'minPersonBoxHeight',
+      'poseDuplicateCenterDistMax',
+      'minFaceBoxHeight',
+      'minFaceBoxWidth',
+      'facePoseMatchPadding',
+      'minFaceMeshHeight',
+      'primaryTrackBonus',
+      'primaryTrackMaxDist',
+      'primaryJumpResetDist',
+      'fullBodyAnatomyHeightMin',
+      'closeUpShoulderWidthMin',
+      'sittingThighAngleMinDeg',
+      'sittingKneeAngleMaxDeg',
+      'standingLegTorsoRatioMin',
+      'sittingLegTorsoRatioMax',
+      'standingFullSpanShoulderRatio',
     ]) {
-      if (!isFiniteNumber(obj.subjects[k]) || obj.subjects[k] < 0) {
+      if (!isFiniteNumber(s[k]) || s[k] < 0) {
         errors.push(`subjects.${k} must be a finite number >= 0`);
       }
+    }
+    for (const k of ['landmarkFilterMinCutoff', 'landmarkFilterDCutoff']) {
+      if (!isFiniteNumber(s[k]) || s[k] <= 0) {
+        errors.push(`subjects.${k} must be a finite number > 0`);
+      }
+    }
+    if (!isFiniteNumber(s.landmarkFilterBeta) || s.landmarkFilterBeta < 0) {
+      errors.push('subjects.landmarkFilterBeta must be a finite number >= 0');
+    }
+    if (!POSTURE_BASES.includes(s.defaultUpperBodyPosture)) {
+      errors.push(`subjects.defaultUpperBodyPosture must be one of ${POSTURE_BASES.join('|')}`);
     }
   } else if ('subjects' in obj) {
     errors.push('subjects must be an object');
@@ -1130,6 +1185,43 @@ export function validateConfig(obj) {
     }
     if (!isFiniteNumber(p.nominalShoulderTorsoRatio) || p.nominalShoulderTorsoRatio <= 0) {
       errors.push('pose.nominalShoulderTorsoRatio must be a finite number > 0');
+    }
+    for (const k of ['segmentExitMarginRatio', 'segmentExitMinDeg', 'stiffShoulderYawMaxDeg', 'stiffArmRaiseMaxDeg', 'stiffElbowStraightMinDeg', 'stiffHipShiftMax', 'idealHeadTiltMaxDeg', 'idealTorsoLeanMaxDeg']) {
+      if (!isFiniteNumber(p[k]) || p[k] < 0) {
+        errors.push(`pose.${k} must be a finite number >= 0`);
+      }
+    }
+    if (!Number.isInteger(p.segmentUnlockFrames) || p.segmentUnlockFrames < 1) {
+      errors.push('pose.segmentUnlockFrames must be an integer >= 1');
+    }
+    if (!isFiniteNumber(p.deviationMinSpan) || p.deviationMinSpan <= 0) {
+      errors.push('pose.deviationMinSpan must be a finite number > 0');
+    }
+    checkEnumArray(errors, p.rearPriorityOrder, SEGMENT_IDS, 'pose.rearPriorityOrder');
+    checkEnumArray(errors, p.frontPriorityOrder, SEGMENT_IDS, 'pose.frontPriorityOrder');
+    for (const k of ['idealShoulderYawRange', 'idealArmRaiseRange', 'idealElbowBendRange', 'idealStanceWidthRange', 'idealHipShiftRange']) {
+      if (!Array.isArray(p[k]) || p[k].length !== 2 || !p[k].every(isFiniteNumber) || p[k][0] > p[k][1]) {
+        errors.push(`pose.${k} must be [min, max] with min <= max`);
+      }
+    }
+    if (!isPlainObject(p.naturalScoreWeights)) {
+      errors.push('pose.naturalScoreWeights must be an object');
+    } else {
+      const nw = p.naturalScoreWeights;
+      const nwKeys = ['shoulderAngle', 'armRelaxation', 'headBalance', 'torsoStability', 'lowerBodyBalance'];
+      let sum = 0;
+      let allValid = true;
+      for (const k of nwKeys) {
+        if (!isFiniteNumber(nw[k]) || nw[k] < 0) {
+          errors.push(`pose.naturalScoreWeights.${k} must be a finite number >= 0`);
+          allValid = false;
+        } else {
+          sum += nw[k];
+        }
+      }
+      if (allValid && sum <= 0) {
+        errors.push('pose.naturalScoreWeights sum must be > 0');
+      }
     }
   } else if ('pose' in obj) {
     errors.push('pose must be an object');

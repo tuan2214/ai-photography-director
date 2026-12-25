@@ -1,6 +1,7 @@
 /**
  * Layer 2 — Perception Pipeline orchestrating Lighting (3.1), Geometry (3.2),
- * and Subjects (3.3), applying temporal EMA smoothing and resetting cleanly
+ * and Subjects (3.3), applying temporal anti-flicker stabilization, 1-Euro
+ * landmark filtering, majority-voted frameScale/postureBase, and clean resets
  * whenever `cameraResetSeq` changes.
  *
  * Strictly outputs Schema 14.3 `PerceptionData` (ZERO advice, ZERO scores).
@@ -9,6 +10,7 @@
 import { analyzeLighting } from './lighting.js';
 import { GeometryTracker } from './geometry.js';
 import { computeFaceBox } from './subjects.js';
+import { OneEuroLandmarkFilter } from './oneEuroFilter.js';
 
 /**
  * Clamp value to [min, max].
@@ -33,6 +35,29 @@ function clamp(value, min, max) {
 function ema(prev, next, alpha) {
   if (!Number.isFinite(prev)) return next;
   return prev + alpha * (next - prev);
+}
+
+/**
+ * Majority vote across a sliding window, preferring the most recent value on ties.
+ * @param {Array<string>} windowArr
+ * @returns {string | null}
+ */
+function majorityVote(windowArr) {
+  if (!Array.isArray(windowArr) || windowArr.length === 0) return null;
+  const counts = new Map();
+  let bestVal = windowArr[windowArr.length - 1];
+  let bestCount = 0;
+
+  for (let i = windowArr.length - 1; i >= 0; i -= 1) {
+    const val = windowArr[i];
+    const next = (counts.get(val) || 0) + 1;
+    counts.set(val, next);
+    if (next > bestCount) {
+      bestCount = next;
+      bestVal = val;
+    }
+  }
+  return bestVal;
 }
 
 /**
@@ -66,6 +91,23 @@ function emptyLighting() {
   };
 }
 
+function cloneSubjects(subjects) {
+  const clonedLandmarks = {};
+  for (const [k, pt] of Object.entries(subjects.landmarks2D || {})) {
+    clonedLandmarks[k] = { x: pt.x, y: pt.y, v: pt.v };
+  }
+  return {
+    personCount: subjects.personCount,
+    primaryBoxNorm: subjects.primaryBoxNorm ? { ...subjects.primaryBoxNorm } : null,
+    frameScale: subjects.frameScale ?? null,
+    postureBase: subjects.postureBase ?? null,
+    clippedJoints: Array.isArray(subjects.clippedJoints) ? [...subjects.clippedJoints] : [],
+    faceIssues: Array.isArray(subjects.faceIssues) ? [...subjects.faceIssues] : [],
+    avgVisibility: subjects.avgVisibility,
+    landmarks2D: clonedLandmarks,
+  };
+}
+
 /**
  * Layer 2 Perception pipeline.
  */
@@ -80,6 +122,11 @@ export class PerceptionPipeline {
     this.config = config;
     this.subjectDetector = subjectDetector;
     this.geometryTracker = new GeometryTracker(config);
+    this.landmarkFilter = new OneEuroLandmarkFilter({
+      minCutoff: config.subjects.landmarkFilterMinCutoff,
+      beta: config.subjects.landmarkFilterBeta,
+      dCutoff: config.subjects.landmarkFilterDCutoff,
+    });
     this.lastResetSeq = null;
     this._resetSmoothBuffers();
   }
@@ -89,7 +136,22 @@ export class PerceptionPipeline {
     this.smoothHorizonDeg = null;
     this.lastHorizonSource = null;
     this.smoothAvgVisibility = null;
-    this.smoothLandmarks2D = {};
+    this.landmarkFilter.reset();
+    this.countWindow = [];
+    this.scaleWindow = [];
+    this.postureWindow = [];
+    this.stablePersonCount = 0;
+    this.dropoutMisses = 0;
+    this.lastStableSubjects = null;
+    this.lastPrimaryCenter = null;
+    this.lastDiagnostics = {
+      rawPersonCount: 0,
+      rawPoseCount: 0,
+      rawFaceCount: 0,
+      unmatchedFaceCount: 0,
+      dropoutMisses: 0,
+      stablePersonCount: 0,
+    };
   }
 
   /**
@@ -104,11 +166,19 @@ export class PerceptionPipeline {
   }
 
   /**
-   * Reset all temporal smoothing buffers and steadiness timer.
+   * Reset all temporal smoothing buffers, anti-flicker windows, and steadiness timer.
    */
   reset() {
     this.geometryTracker.reset();
     this._resetSmoothBuffers();
+  }
+
+  /**
+   * Return last diagnostic snapshot (separate from Schema 14.3 `PerceptionData`).
+   * @returns {{ rawPersonCount: number, rawPoseCount: number, rawFaceCount: number, unmatchedFaceCount: number, dropoutMisses: number, stablePersonCount: number }}
+   */
+  getLastDiagnostics() {
+    return { ...this.lastDiagnostics };
   }
 
   /**
@@ -178,50 +248,137 @@ export class PerceptionPipeline {
   }
 
   /**
-   * Smooth subject landmarks and average visibility while clearing disappeared landmarks.
+   * Stabilize person count (consensus window + dropout grace frames), majority-vote
+   * frameScale/postureBase, and filter landmarks with 1-Euro adaptive smoothing.
    * @param {ReturnType<typeof emptySubjects>} raw
+   * @param {number} timestampMs
+   * @param {Record<string, number> | null} rawDiagnostics
    */
-  _smoothSubjects(raw) {
-    if (!raw || raw.personCount === 0) {
+  _smoothSubjects(raw, timestampMs, rawDiagnostics = null) {
+    const sc = this.config.subjects;
+    const rawCount = raw?.personCount ?? 0;
+
+    if (!raw || rawCount === 0) {
+      if (this.lastStableSubjects && this.stablePersonCount > 0 && this.dropoutMisses + 1 < sc.dropoutGraceFrames) {
+        this.dropoutMisses += 1;
+        this.lastDiagnostics = {
+          rawPersonCount: 0,
+          rawPoseCount: rawDiagnostics?.rawPoseCount ?? 0,
+          rawFaceCount: rawDiagnostics?.rawFaceCount ?? 0,
+          unmatchedFaceCount: rawDiagnostics?.unmatchedFaceCount ?? 0,
+          dropoutMisses: this.dropoutMisses,
+          stablePersonCount: this.stablePersonCount,
+        };
+        return cloneSubjects(this.lastStableSubjects);
+      }
+
       this.smoothAvgVisibility = null;
-      this.smoothLandmarks2D = {};
+      this.landmarkFilter.reset();
+      this.countWindow = [];
+      this.scaleWindow = [];
+      this.postureWindow = [];
+      this.stablePersonCount = 0;
+      this.dropoutMisses = 0;
+      this.lastStableSubjects = null;
+      this.lastPrimaryCenter = null;
+      this.lastDiagnostics = {
+        rawPersonCount: 0,
+        rawPoseCount: rawDiagnostics?.rawPoseCount ?? 0,
+        rawFaceCount: rawDiagnostics?.rawFaceCount ?? 0,
+        unmatchedFaceCount: rawDiagnostics?.unmatchedFaceCount ?? 0,
+        dropoutMisses: 0,
+        stablePersonCount: 0,
+      };
       return emptySubjects();
     }
 
-    const alpha = this.config.subjects.smoothingAlpha;
+    // Active detection received -> reset dropout counter
+    this.dropoutMisses = 0;
+
+    // 1. Sliding consensus window for personCount (fast lock-on from 0, confirmed transitions thereafter)
+    this.countWindow.push(rawCount);
+    while (this.countWindow.length > sc.personCountWindowSize) {
+      this.countWindow.shift();
+    }
+    if (this.stablePersonCount === 0) {
+      this.stablePersonCount = rawCount;
+    } else if (rawCount !== this.stablePersonCount) {
+      let occurrences = 0;
+      for (const c of this.countWindow) {
+        if (c === rawCount) occurrences += 1;
+      }
+      if (occurrences >= sc.countConfirmFrames) {
+        this.stablePersonCount = rawCount;
+      }
+    }
+
+    // 2. Detect large primary subject jump -> reset 1-Euro landmark filter to avoid trailing blur
+    const nextCenter = raw.primaryBoxNorm
+      ? { x: raw.primaryBoxNorm.x + raw.primaryBoxNorm.w / 2, y: raw.primaryBoxNorm.y + raw.primaryBoxNorm.h / 2 }
+      : null;
+    if (nextCenter && this.lastPrimaryCenter) {
+      const jumpDist = Math.hypot(nextCenter.x - this.lastPrimaryCenter.x, nextCenter.y - this.lastPrimaryCenter.y);
+      if (jumpDist > sc.primaryJumpResetDist) {
+        this.landmarkFilter.reset();
+        this.smoothAvgVisibility = null;
+        this.scaleWindow = [];
+        this.postureWindow = [];
+      }
+    }
+    this.lastPrimaryCenter = nextCenter;
+
+    // 3. Majority vote frameScale & postureBase
+    if (raw.frameScale) {
+      this.scaleWindow.push(raw.frameScale);
+      while (this.scaleWindow.length > sc.stateVoteWindowSize) {
+        this.scaleWindow.shift();
+      }
+    }
+    if (raw.postureBase) {
+      this.postureWindow.push(raw.postureBase);
+      while (this.postureWindow.length > sc.stateVoteWindowSize) {
+        this.postureWindow.shift();
+      }
+    }
+    const stableFrameScale = this.scaleWindow.length > 0 ? majorityVote(this.scaleWindow) : raw.frameScale ?? null;
+    const stablePostureBase = this.postureWindow.length > 0 ? majorityVote(this.postureWindow) : raw.postureBase ?? null;
+
+    // 4. EMA avgVisibility + 1-Euro landmark filtering
+    const alpha = sc.smoothingAlpha;
     const avgVisibility = clamp(ema(this.smoothAvgVisibility, raw.avgVisibility, alpha), 0, 1);
     this.smoothAvgVisibility = avgVisibility;
 
-    /** @type {Record<string, { x: number, y: number, v: number }>} */
-    const nextLandmarks = {};
-    const rawMap = raw.landmarks2D || {};
-    for (const [name, pt] of Object.entries(rawMap)) {
-      const prev = this.smoothLandmarks2D[name];
-      nextLandmarks[name] = {
-        x: clamp(ema(prev?.x, pt.x, alpha), 0, 1),
-        y: clamp(ema(prev?.y, pt.y, alpha), 0, 1),
-        v: clamp(ema(prev?.v, pt.v, alpha), 0, 1),
-      };
-    }
-    this.smoothLandmarks2D = nextLandmarks;
+    const filteredLandmarks = this.landmarkFilter.filterMap(raw.landmarks2D || {}, timestampMs);
 
-    return {
-      personCount: raw.personCount,
+    const stabilized = {
+      personCount: this.stablePersonCount,
       primaryBoxNorm: raw.primaryBoxNorm ? { ...raw.primaryBoxNorm } : null,
-      frameScale: raw.frameScale ?? null,
-      postureBase: raw.postureBase ?? null,
+      frameScale: stableFrameScale,
+      postureBase: stablePostureBase,
       clippedJoints: Array.isArray(raw.clippedJoints) ? [...raw.clippedJoints] : [],
       faceIssues: Array.isArray(raw.faceIssues) ? [...raw.faceIssues] : [],
       avgVisibility,
-      landmarks2D: nextLandmarks,
+      landmarks2D: filteredLandmarks,
     };
+
+    this.lastStableSubjects = cloneSubjects(stabilized);
+    this.lastDiagnostics = {
+      rawPersonCount: rawCount,
+      rawPoseCount: rawDiagnostics?.rawPoseCount ?? 0,
+      rawFaceCount: rawDiagnostics?.rawFaceCount ?? 0,
+      unmatchedFaceCount: rawDiagnostics?.unmatchedFaceCount ?? 0,
+      dropoutMisses: 0,
+      stablePersonCount: this.stablePersonCount,
+    };
+
+    return stabilized;
   }
 
   /**
    * Analyze a single cropped & zoomed frame and return strict Schema 14.3 `PerceptionData`.
    *
    * @param {{
-   *   frameMeta: { timestampMs: number, cameraResetSeq?: number, imu?: Record<string, any> },
+   *   frameMeta: { timestampMs: number, cameraResetSeq?: number, analysisSize?: { width?: number, height?: number }, imu?: Record<string, any> },
    *   imageData?: { width: number, height: number, data: ArrayLike<number> } | null,
    *   imageSource?: any | null
    * }} params
@@ -241,14 +398,16 @@ export class PerceptionPipeline {
 
     const timestampMs = Number.isFinite(frameMeta?.timestampMs) ? frameMeta.timestampMs : 0;
 
-    // 1. Subjects (2D landmarks + faceBoxNorm)
+    // 1. Subjects (2D landmarks + faceBoxNorm + diagnostics)
     let rawSubjects = emptySubjects();
     let faceBoxNorm = null;
+    let rawDiagnostics = null;
     if (this.subjectDetector && imageSource) {
       if (typeof this.subjectDetector.detectWithFaceBox === 'function') {
         const res = this.subjectDetector.detectWithFaceBox(imageSource, timestampMs);
         rawSubjects = res?.subjects ?? emptySubjects();
         faceBoxNorm = res?.faceBoxNorm ?? null;
+        rawDiagnostics = res?.diagnostics ?? null;
       } else if (typeof this.subjectDetector.detect === 'function') {
         rawSubjects = this.subjectDetector.detect(imageSource, timestampMs) ?? emptySubjects();
       }
@@ -290,8 +449,8 @@ export class PerceptionPipeline {
     });
     const geometry = this._smoothGeometry(rawGeometry);
 
-    // 4. Smoothed subjects
-    const subjects = this._smoothSubjects(rawSubjects);
+    // 4. Stabilized subjects
+    const subjects = this._smoothSubjects(rawSubjects, timestampMs, rawDiagnostics);
 
     return {
       timestampMs,

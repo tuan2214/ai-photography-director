@@ -42,7 +42,8 @@ const core = createDirectorCore({
   rulesUrl: '/rules/video-rules.json',  // tùy chọn: tự bỏ qua an toàn nếu 404
   onUpdate: (snapshot) => {
     // Gọi mỗi nhịp phân tích 5 Hz & khi đổi công tắc/chế độ/metrics
-    // snapshot = { frameMeta, perception, evaluation, poseFeedback, metrics, state }
+    // snapshot = { frameMeta, perception, evaluation, poseFeedback, poseMetrics, metrics, state }
+    // state.subjectDiagnostics = { rawPersonCount, rawPoseCount, rawFaceCount, unmatchedFaceCount, dropoutMisses, stablePersonCount }
   },
   onRenderFrame: ({ imuState, cameraState, frameMeta, perception, evaluation, poseFeedback, metrics }) => {
     // Hook 60 FPS nhẹ để vẽ thanh cân bằng Apple & Double-Stroke SVG trên Canvas Tầng 5
@@ -69,15 +70,16 @@ await core.start();  // Xin quyền camera & IMU song song, bật FrameLoop, t�
 | | `cyclePose(step = 1)` | Đổi qua lại các dáng tương thích mà **không làm mất `stateLock`** |
 | Camera & Khung | `listCameraDevices()`, `selectCameraDevice(deviceId)`, `flipCamera()` | Chọn nguồn camera sau/trước/USB-C Action Cam; tự tăng `cameraResetSeq` & xóa đệm |
 | | `setAspectRatio(ratioId)`, `applyViewportRatio()`, `cycleZoom()` | Đổi tỉ lệ (`4:3`, `16:9`, `1:1`), căn khung viewport, zoom native/CSS fallback |
-| Chụp ảnh gốc | `await capture()` | Trả về `{ blob, method, frameMeta, perception, evaluation, poseFeedback, metrics }` (ảnh sạch overlay, đã cắt đúng tỉ lệ & zoom hiện tại, sẵn sàng ghi log Blind Test Tầng 6) |
+| Chụp ảnh gốc | `await capture()` | Trả về `{ blob, method, frameMeta, perception, evaluation, poseFeedback, poseMetrics, metrics }` (ảnh sạch overlay, đã cắt đúng tỉ lệ & zoom hiện tại, sẵn sàng ghi log Blind Test Tầng 6) |
 | Theo dõi & Đọc | `subscribe(listener)` | Trả về hàm hủy đăng ký `unsubscribe()` |
 | | `getSnapshot()`, `getConfig()`, `getRules()` | Đọc trạng thái mới nhất, cấu hình & luật video |
 | | `getAvailableModes()`, `getCompatiblePoses()`, `getSubjectDetectorStatus()` | Danh sách chế độ, dáng tương thích hiện tại, trạng thái MediaPipe (`'idle'\|'loading'\|'ready'\|'fallback'`) |
 
 ### Lưu ý kỹ thuật quan trọng cho Máy B
+- **Bản nâng cấp đếm người & phân tích tư thế 2D:** Dùng `pose_landmarker_full` + `FaceDetector` đa mặt (chỉ gọi `FaceLandmarker` khi có mặt đủ lớn `>= minFaceMeshHeight`), khử trùng lặp NMS + ghép mặt–người + ân hạn rớt khung (`dropoutGraceFrames`) + đồng thuận `personCount` (`personCountWindowSize`/`countConfirmFrames`) + bộ lọc **1-Euro** (`src/layer2/oneEuroFilter.js`) + `subjectMaxDim: 512` để giảm độ trễ GPU trên Safari iOS.
 - **Quy ước `frameMeta.imu.pitchDeg` (Worker A1):** `0°` = ngang tầm mắt (`eye`), `+45°` = nghiêng xuống chụp đồ ăn, `+90°` = flat-lay nhìn thẳng xuống (`high`), `< 0°` = ngước lên trời (`low`).
 - **Định dạng `public/poses.config.json` (Schema 14.5a):** Mảng hoặc `{ poses: [...] }`; mỗi phần tử bắt buộc có `id`, `svgFile` (đuôi `.svg`), `viewBox`, `compatible` (`cameraMode`, `frameScale`, `cameraAngleGroup`, `postureBase`), `scaleAxis` (`'shoulder_width'\|'body_height'`), `anchorNorm` (`{x, y}`), `segments` (`[{ id, priority, rule, range: [min, max] }]`). Khi chưa có file này hoặc chưa có SVG, lõi tự trả `fallbackStatic: true` an toàn.
-- **Định dạng `rule` hỗ trợ trong `poseGuidance.js`:** `shoulder_yaw_deg`, `shoulder_tilt_deg`, `left_elbow_angle`, `right_elbow_angle`, `head_tilt_deg`, `left_knee_angle`, `right_knee_angle`, `torso_lean_deg`.
+- **Định dạng 16 `rule` hỗ trợ trong `poseGuidance.js` (từ `poseMetrics.js`):** `shoulder_yaw_deg`, `shoulder_tilt_deg`, `left_elbow_angle`, `right_elbow_angle`, `head_tilt_deg`, `left_knee_angle`, `right_knee_angle`, `torso_lean_deg`, `head_yaw_ratio`, `chin_pitch_ratio`, `left_arm_raise_deg`, `right_arm_raise_deg`, `left_wrist_height_ratio`, `right_wrist_height_ratio`, `hip_shift_ratio`, `stance_width_ratio`. Kèm `snapshot.poseMetrics.postureQuality` (`naturalPoseScore`, `isStiffFrontOn`, `subScores`, `cues`) và hysteresis khóa từng đoạn khớp (`segmentExitMarginRatio`, `segmentExitMinDeg`, `segmentUnlockFrames`).
 - **Service Worker (`public/sw.js`):** Máy B khi thêm `public/poses.config.json`, `public/assets/poses/*.svg`, và icon PNG cần nâng `CACHE_NAME`, precache thêm các tài nguyên đó, và cache runtime cho WASM/model MediaPipe nếu muốn chạy offline đầy đủ.
 - **Chuẩn tọa độ:** Toàn bộ tọa độ `0.0 → 1.0` ở Tầng 2–4 đã chuẩn hóa theo đúng vùng ảnh **đã cắt theo `aspectRatio`, đã zoom, và đã lật gương `mirrorX`** khi dùng cam trước.
 - **Lưu ý chế độ Đồ ăn (`food.js`) khi không có người:** `primaryBoxNorm` hiện đến từ `PoseLandmarker` (nhận diện người), nên khung chỉ có món ăn sẽ tạm trả `framing = 1` an toàn cho đến khi Máy B bổ sung detector đồ ăn.

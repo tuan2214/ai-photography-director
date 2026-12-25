@@ -29,11 +29,11 @@ Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography
 | Cấu hình trung tâm | `public/config.json` | **Đã xong** | Toàn bộ ngưỡng Tầng 1–4 (không viết cứng trong code) |
 | Luật khởi điểm | `public/rules/video-rules.json` | **Đã xong** | 12 luật khởi điểm chờ Máy B nạp thêm từ Whisper |
 | Tầng 1 Pluggable | `src/layer1/{camera,imu,frameLoop,buildFrameMeta}.js` | **Đã xong** | Hỗ trợ camera ngoài USB-C (`deviceId`), Wake Lock, `sampleCroppedFrame` |
-| Tầng 2 Nhận biết | `src/layer2/{lighting,geometry,subjects,perceptionPipeline}.js` | **Đã xong** | BT.601 luma, chân trời thị giác thuần JS + IMU fallback, MediaPipe WASM tải lười |
+| Tầng 2 Nhận biết | `src/layer2/{lighting,geometry,oneEuroFilter,subjects,perceptionPipeline}.js` | **Đã xong** | `pose_landmarker_full` + `FaceDetector` fusion/NMS, anti-flicker grace/vote, 1-Euro Filter, `subjectMaxDim: 512` |
 | Tầng 3 Chấm điểm & State Lock | `src/layer3/{scorer,guidanceSelector,stateLock,evaluationEngine}.js` | **Đã xong** | Ưu tiên rung `"Giữ vững máy"`, 1 chỉ dẫn/lần, `ADJUST_FRAME → POSE_GUIDANCE → POSE_LOCKED` |
-| Tầng 4 Chế độ & Dáng 2D | `src/layer4/modes/{general,portrait,landscape,food}.js`, `src/layer4/poseGuidance.js` | **Đã xong** | 4 chế độ + thuật toán khớp dáng 2D (`fallbackStatic` an toàn khi chưa có SVG) |
-| Đầu cắm tích hợp | `src/core/createDirectorCore.js` | **Đã xong** | Facade duy nhất cho Máy B cắm Tầng 5 & Tầng 6 |
-| Điểm vào mỏng | `src/main.js` | **Đã xong** | Giữ UI Tầng 1 + thanh cân bằng Apple + số đo Tầng 2–4 trên bảng gỡ lỗi |
+| Tầng 4 Chế độ & Dáng 2D | `src/layer4/modes/{general,portrait,landscape,food}.js`, `src/layer4/{poseMetrics,poseGuidance}.js` | **Đã xong** | 4 chế độ (`scoreHeadroom` mượt) + 16 luật sinh trắc, `naturalPoseScore`, hysteresis khóa từng đoạn |
+| Đầu cắm tích hợp | `src/core/createDirectorCore.js` | **Đã xong** | Facade duy nhất cho Máy B (thêm `poseMetrics` & `state.subjectDiagnostics`) |
+| Điểm vào mỏng | `src/main.js` | **Đã xong** | Giữ UI Tầng 1 + thanh cân bằng Apple + nút đổi Mode/Dáng & debug `P/F` + `PoseMetrics` |
 | Unit Tests | `tests/*.test.js` (`npm test`) | **Đã xong** | 9 bộ test (51/51 pass) dùng sẵn `node --test` (0 dependency ngoài) |
 
 ## 3. Phạm vi Máy B — Đang chờ thực hiện

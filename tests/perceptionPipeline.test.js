@@ -261,3 +261,92 @@ test('createDirectorCore clears stale snapshots on flipCamera, resets cameraPose
     else delete globalThis.document;
   }
 });
+
+test('PerceptionPipeline stabilizes personCount (dropout grace + confirmation window), majority votes scale/posture, and applies 1-Euro smoothing', () => {
+  let seqIdx = 0;
+  const frames = [
+    // Lock onto personCount = 1 immediately
+    { count: 1, scale: 'full_body', posture: 'standing', noseX: 0.5, rawPose: 1, rawFace: 1 },
+    // Single dropped frame (0) -> grace frame holds 1
+    { count: 0, scale: null, posture: null, noseX: 0.5, rawPose: 0, rawFace: 0 },
+    // Back to 1 with tiny jitter -> still 1, jitter smoothed
+    { count: 1, scale: 'full_body', posture: 'standing', noseX: 0.506, rawPose: 1, rawFace: 1 },
+    // Single stray spike to 2 -> NOT yet confirmed, holds 1
+    { count: 2, scale: 'half_body', posture: 'standing', noseX: 0.498, rawPose: 1, rawFace: 2 },
+    // Second frame confirming 2 -> transitions cleanly to 2; frameScale majority still full_body
+    { count: 2, scale: 'full_body', posture: 'standing', noseX: 0.502, rawPose: 2, rawFace: 2 },
+    // Sustained dropouts (3 consecutive zeros == dropoutGraceFrames) -> drops cleanly to 0
+    { count: 0, scale: null, posture: null, noseX: 0.5, rawPose: 0, rawFace: 0 },
+    { count: 0, scale: null, posture: null, noseX: 0.5, rawPose: 0, rawFace: 0 },
+    { count: 0, scale: null, posture: null, noseX: 0.5, rawPose: 0, rawFace: 0 },
+  ];
+
+  const fakeDetector = {
+    detectWithFaceBox() {
+      const f = frames[Math.min(seqIdx, frames.length - 1)];
+      seqIdx += 1;
+      if (f.count === 0) {
+        return {
+          subjects: {
+            personCount: 0,
+            primaryBoxNorm: null,
+            frameScale: null,
+            postureBase: null,
+            clippedJoints: [],
+            faceIssues: [],
+            avgVisibility: 0,
+            landmarks2D: {},
+          },
+          faceBoxNorm: null,
+          diagnostics: { rawPersonCount: 0, rawPoseCount: f.rawPose, rawFaceCount: f.rawFace, unmatchedFaceCount: 0 },
+        };
+      }
+      return {
+        subjects: {
+          personCount: f.count,
+          primaryBoxNorm: { x: 0.3, y: 0.15, w: 0.4, h: 0.6 },
+          frameScale: f.scale,
+          postureBase: f.posture,
+          clippedJoints: [],
+          faceIssues: [],
+          avgVisibility: 0.9,
+          landmarks2D: { nose: { x: f.noseX, y: 0.25, v: 0.95 } },
+        },
+        faceBoxNorm: { x: 0.45, y: 0.18, w: 0.1, h: 0.12 },
+        diagnostics: { rawPersonCount: f.count, rawPoseCount: f.rawPose, rawFaceCount: f.rawFace, unmatchedFaceCount: Math.max(0, f.count - f.rawPose) },
+      };
+    },
+  };
+
+  const pipeline = new PerceptionPipeline({ config, subjectDetector: fakeDetector });
+  const run = (ts) =>
+    pipeline.analyze({
+      frameMeta: { timestampMs: ts, cameraResetSeq: 0, analysisSize: { width: 384, height: 512 }, imu: { rollDeg: 0, shakeScore: 0 } },
+      imageData: makeSolidImage(160, 90, 128),
+      imageSource: {},
+    });
+
+  const p0 = run(1000);
+  assert.equal(p0.subjects.personCount, 1);
+
+  const p1 = run(1200); // dropped frame held
+  assert.equal(p1.subjects.personCount, 1);
+  assert.equal(pipeline.getLastDiagnostics().dropoutMisses, 1);
+
+  const p2 = run(1400); // tiny jitter damped by 1-Euro filter
+  assert.equal(p2.subjects.personCount, 1);
+  assert.ok(p2.subjects.landmarks2D.nose.x > 0.5 && p2.subjects.landmarks2D.nose.x < 0.506);
+
+  const p3 = run(1600); // single frame spike to 2 ignored
+  assert.equal(p3.subjects.personCount, 1);
+
+  const p4 = run(1800); // second frame confirms 2; majority scale stays full_body
+  assert.equal(p4.subjects.personCount, 2);
+  assert.equal(p4.subjects.frameScale, 'full_body');
+  assert.equal(validatePerceptionData(p4).valid, true);
+
+  assert.equal(run(2000).subjects.personCount, 2); // miss 1 held
+  assert.equal(run(2200).subjects.personCount, 2); // miss 2 held
+  const p7 = run(2400); // miss 3 == dropoutGraceFrames -> clears to 0
+  assert.equal(p7.subjects.personCount, 0);
+});

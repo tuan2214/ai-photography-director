@@ -281,3 +281,22 @@ test('foodMode uses Worker A1 pitchDeg convention (0 eye, +45 angled, +90 flat-l
   });
   assert.ok(ocScore.framing < 0.2);
 });
+
+test('portraitMode scoreHeadroom is continuous across headroomMax boundary', () => {
+  const sAt = portraitMode.evaluateFactors({
+    perception: basePerception({
+      subjects: { personCount: 1, primaryBoxNorm: { x: 0.3, y: config.modes.portrait.headroomMax, w: 0.4, h: 0.6 } },
+    }),
+    config,
+    options: {},
+  }).headroom;
+  const sJustPast = portraitMode.evaluateFactors({
+    perception: basePerception({
+      subjects: { personCount: 1, primaryBoxNorm: { x: 0.3, y: config.modes.portrait.headroomMax + 0.001, w: 0.4, h: 0.6 } },
+    }),
+    config,
+    options: {},
+  }).headroom;
+  assert.ok(sJustPast <= sAt, `expected monotonic decrease: ${sAt} -> ${sJustPast}`);
+  assert.ok(Math.abs(sAt - sJustPast) < 0.02, `expected smooth continuity at boundary: ${sAt} vs ${sJustPast}`);
+});

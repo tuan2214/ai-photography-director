@@ -23,6 +23,11 @@ app.innerHTML = `
       Có bản mới, bấm để tải
     </button>
 
+    <div style="position:absolute;right:max(14px,env(safe-area-inset-right));bottom:max(88px,calc(env(safe-area-inset-bottom) + 74px));display:flex;gap:6px;z-index:5;">
+      <button id="mode-btn" class="control-btn" type="button">Chung</button>
+      <button id="pose-btn" class="control-btn" type="button" hidden>Dáng</button>
+    </div>
+
     <div class="controls-bar">
       <div id="ratio-group" class="ratio-group" role="group" aria-label="Tỉ lệ khung hình"></div>
       <button id="capture-btn" class="capture-btn" type="button" aria-label="Chụp ảnh"></button>
@@ -46,6 +51,8 @@ const debugPanel = document.querySelector('#debug-panel');
 const ratioGroup = document.querySelector('#ratio-group');
 const captureBtn = document.querySelector('#capture-btn');
 const updateBanner = document.querySelector('#update-banner');
+const modeBtn = document.querySelector('#mode-btn');
+const poseBtn = document.querySelector('#pose-btn');
 const zoomBtn = document.querySelector('#zoom-btn');
 const flipBtn = document.querySelector('#flip-btn');
 
@@ -162,16 +169,26 @@ function escapeHtml(text) {
     .replaceAll("'", '&#39;');
 }
 
+function fmtOptDeg(value) {
+  return Number.isFinite(value) ? `${value.toFixed(0)}°` : '—';
+}
+
 function updateDebugPanel(snapshot) {
   if (!snapshot) return;
   const config = core.getConfig();
-  const { perception, evaluation, poseFeedback, metrics, state } = snapshot;
+  const { perception, evaluation, poseFeedback, poseMetrics, metrics, state } = snapshot;
   const cam = state.cameraState;
   const imu = state.imuState;
 
   if (cam) {
     updateZoomButton(cam.zoomFactor);
   }
+  const modes = core.getAvailableModes();
+  const currentModeObj = modes.find((m) => m.id === state.mode);
+  modeBtn.textContent = currentModeObj ? currentModeObj.label : state.mode;
+  poseBtn.hidden = state.mode !== 'portrait';
+  poseBtn.classList.toggle('is-active', Boolean(state.poseEnabled));
+  poseBtn.textContent = state.poseEnabled ? 'Dáng: Bật' : 'Dáng: Tắt';
 
   const videoRes =
     cam?.videoWidth && cam?.videoHeight ? `${cam.videoWidth} × ${cam.videoHeight}` : '—';
@@ -200,6 +217,8 @@ function updateDebugPanel(snapshot) {
     const l = perception.lighting;
     const g = perception.geometry;
     const s = perception.subjects;
+    const diag = state.subjectDiagnostics;
+    const rawDetail = diag ? ` (P:${diag.rawPoseCount}/F:${diag.rawFaceCount})` : '';
     lines.push(
       `<div>Luma: <strong>${l.frameMeanLuma.toFixed(0)}</strong> | Over: ${l.overexposedPct.toFixed(1)}% | Backlit: ${l.backlitDiff.toFixed(0)} | FaceBlown: ${l.isFaceBlownOut}</div>`
     );
@@ -207,10 +226,17 @@ function updateDebugPanel(snapshot) {
       `<div>Horizon: <strong>${g.horizonDeg.toFixed(1)}°</strong> (${escapeHtml(g.horizonSource)}) | Steady: ${g.isSteady} (${Math.round(g.steadyDurationMs ?? 0)}ms)</div>`
     );
     lines.push(
-      `<div>Person: <strong>${s.personCount}</strong> | ${escapeHtml(s.frameScale ?? '—')}/${escapeHtml(s.postureBase ?? '—')} | Vis: ${s.avgVisibility.toFixed(2)} | MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`
+      `<div>Person: <strong>${s.personCount}</strong>${rawDetail} | ${escapeHtml(s.frameScale ?? '—')}/${escapeHtml(s.postureBase ?? '—')} | Vis: ${s.avgVisibility.toFixed(2)} | MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`
     );
   } else {
     lines.push(`<div>MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`);
+  }
+
+  if (poseMetrics) {
+    const q = poseMetrics.postureQuality;
+    lines.push(
+      `<div>PoseMetrics: Score <strong>${q.naturalPoseScore.toFixed(2)}</strong> | Yaw ${fmtOptDeg(poseMetrics.shoulderYawDeg)} | Tilt ${fmtOptDeg(poseMetrics.headTiltDeg)} | Lean ${fmtOptDeg(poseMetrics.torsoLeanDeg)} | Elb ${fmtOptDeg(poseMetrics.leftElbowAngleDeg)}/${fmtOptDeg(poseMetrics.rightElbowAngleDeg)} | Stiff:${q.isStiffFrontOn}</div>`
+    );
   }
 
   if (evaluation) {
@@ -254,6 +280,20 @@ const core = createDirectorCore({
       lastErrorNote = err.message || err.name;
     }
   },
+});
+
+modeBtn.addEventListener('click', () => {
+  const modes = core.getAvailableModes();
+  if (!modes.length) return;
+  const current = core.getSnapshot().state.mode;
+  const idx = modes.findIndex((m) => m.id === current);
+  const next = modes[(idx + 1) % modes.length];
+  core.setMode(next.id);
+});
+
+poseBtn.addEventListener('click', () => {
+  const current = core.getSnapshot().state.poseEnabled;
+  core.setPoseEnabled(!current);
 });
 
 zoomBtn.addEventListener('click', async () => {

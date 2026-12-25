@@ -263,3 +263,154 @@ test('computeFaceBox handles 468-pt mesh, pose fallback arrays/maps with config 
   assert.ok(Math.abs(mapBox.w - poseBox.w) < 1e-6);
   assert.ok(Math.abs(mapBox.h - poseBox.h) < 1e-6);
 });
+
+import {
+  fusePersonDetections,
+  computeScaleAwareVisibility,
+} from '../src/layer2/subjects.js';
+
+test('fusePersonDetections counts 2 people when 2nd torso is occluded, deduplicates NMS, filters noise, and tracks primary', () => {
+  const personA = makePoseArray({
+    nose: { x: 0.35, y: 0.22, visibility: 0.95 },
+    left_shoulder: { x: 0.42, y: 0.32, visibility: 0.95 },
+    right_shoulder: { x: 0.28, y: 0.32, visibility: 0.95 },
+    left_hip: { x: 0.4, y: 0.55, visibility: 0.9 },
+    right_hip: { x: 0.3, y: 0.55, visibility: 0.9 },
+    left_ankle: { x: 0.4, y: 0.85, visibility: 0.9 },
+    right_ankle: { x: 0.3, y: 0.85, visibility: 0.9 },
+  });
+  // Duplicate overlapping pose for person A (slightly shifted, lower visibility)
+  const personADup = makePoseArray({
+    nose: { x: 0.36, y: 0.23, visibility: 0.6 },
+    left_shoulder: { x: 0.43, y: 0.33, visibility: 0.6 },
+    right_shoulder: { x: 0.29, y: 0.33, visibility: 0.6 },
+    left_hip: { x: 0.41, y: 0.56, visibility: 0.6 },
+    right_hip: { x: 0.31, y: 0.56, visibility: 0.6 },
+    left_ankle: { x: 0.41, y: 0.85, visibility: 0.6 },
+    right_ankle: { x: 0.31, y: 0.85, visibility: 0.6 },
+  });
+  // Tiny background noise pose
+  const tinyNoise = makePoseArray({
+    nose: { x: 0.88, y: 0.5, visibility: 0.7 },
+    left_shoulder: { x: 0.9, y: 0.52, visibility: 0.7 },
+    right_shoulder: { x: 0.86, y: 0.52, visibility: 0.7 },
+    left_hip: { x: 0.9, y: 0.55, visibility: 0.7 },
+    right_hip: { x: 0.86, y: 0.55, visibility: 0.7 },
+  });
+
+  // FaceDetector sees 2 faces: one matches person A, one is person B whose body is hidden behind flowers, plus tiny noise face
+  const fused = fusePersonDetections({
+    poseList: [personA, personADup, tinyNoise],
+    faceDetections: [
+      { boundingBox: { originX: 120, originY: 95, width: 40, height: 55 }, categories: [{ score: 0.9 }] }, // x=0.31..0.41, matches A
+      { boundingBox: { originX: 210, originY: 100, width: 42, height: 56 }, categories: [{ score: 0.88 }] }, // x=0.55..0.66, person B
+      { boundingBox: { originX: 340, originY: 180, width: 6, height: 8 }, categories: [{ score: 0.8 }] }, // too small -> filtered
+    ],
+    sourceWidth: 384,
+    sourceHeight: 512,
+    prevPrimaryCenter: { x: 0.35, y: 0.53 },
+    subjectsConfig: config.subjects,
+  });
+
+  assert.equal(fused.rawPoseCount, 1);
+  assert.equal(fused.rawFaceCount, 2);
+  assert.equal(fused.unmatchedFaceCount, 1);
+  assert.equal(fused.rawPersonCount, 2);
+  assert.ok(Math.abs(fused.primaryCenter.x - 0.35) < 0.08);
+
+  // Tracking bonus keeps primary locked on left person even when right person is slightly larger
+  const rightLarger = makePoseArray({
+    nose: { x: 0.68, y: 0.2, visibility: 0.9 },
+    left_shoulder: { x: 0.82, y: 0.3, visibility: 0.9 },
+    right_shoulder: { x: 0.54, y: 0.3, visibility: 0.9 },
+    left_hip: { x: 0.8, y: 0.6, visibility: 0.9 },
+    right_hip: { x: 0.56, y: 0.6, visibility: 0.9 },
+    left_ankle: { x: 0.8, y: 0.88, visibility: 0.9 },
+    right_ankle: { x: 0.56, y: 0.88, visibility: 0.9 },
+  });
+  const tracked = fusePersonDetections({
+    poseList: [rightLarger, personA],
+    prevPrimaryCenter: { x: 0.35, y: 0.53 },
+    subjectsConfig: config.subjects,
+  });
+  assert.equal(tracked.rawPersonCount, 2);
+  assert.ok(tracked.primaryCenter.x < 0.45, `expected left person kept as primary, got ${tracked.primaryCenter.x}`);
+});
+
+test('inferFrameScale detects full_body at h=0.53 with visible ankles, and inferPostureBase handles occluded props', () => {
+  const fullBodyLandmarks = {
+    nose: { x: 0.35, y: 0.24, v: 0.9 },
+    left_shoulder: { x: 0.42, y: 0.33, v: 0.9 },
+    right_shoulder: { x: 0.28, y: 0.33, v: 0.9 },
+    left_ankle: { x: 0.4, y: 0.74, v: 0.6 },
+    right_ankle: { x: 0.3, y: 0.74, v: 0.6 },
+  };
+  assert.equal(
+    inferFrameScale({
+      boxNorm: { x: 0.25, y: 0.22, w: 0.2, h: 0.53 },
+      faceBoxNorm: { x: 0.3, y: 0.22, w: 0.08, h: 0.09 },
+      clippedJoints: [],
+      landmarks2D: fullBodyLandmarks,
+      subjectsConfig: config.subjects,
+    }),
+    'full_body'
+  );
+
+  // Close-up via wide shoulders + hidden hips
+  assert.equal(
+    inferFrameScale({
+      boxNorm: { x: 0.1, y: 0.15, w: 0.8, h: 0.5 },
+      faceBoxNorm: { x: 0.3, y: 0.15, w: 0.22, h: 0.22 },
+      clippedJoints: [],
+      landmarks2D: {
+        left_shoulder: { x: 0.8, y: 0.5, v: 0.9 },
+        right_shoulder: { x: 0.2, y: 0.5, v: 0.9 },
+        left_hip: { x: 0.7, y: 0.95, v: 0.05 },
+        right_hip: { x: 0.3, y: 0.95, v: 0.05 },
+      },
+      subjectsConfig: config.subjects,
+    }),
+    'close_up'
+  );
+
+  // Standing inferred from shoulder-to-ankle span when knees/hips are occluded by certificate/bouquet
+  assert.equal(
+    inferPostureBase({
+      landmarks2D: fullBodyLandmarks,
+      frameScale: 'full_body',
+      aspectRatio: 0.75,
+      subjectsConfig: config.subjects,
+    }),
+    'standing'
+  );
+
+  // Half-body with only upper body falls back to defaultUpperBodyPosture ('standing') instead of null
+  assert.equal(
+    inferPostureBase({
+      landmarks2D: {
+        left_shoulder: { x: 0.6, y: 0.4, v: 0.9 },
+        right_shoulder: { x: 0.4, y: 0.4, v: 0.9 },
+      },
+      frameScale: 'half_body',
+      subjectsConfig: config.subjects,
+    }),
+    'standing'
+  );
+
+  // Scale-aware visibility ignores absent/low ankles on close_up
+  const vis = computeScaleAwareVisibility(
+    {
+      nose: { x: 0.5, y: 0.3, v: 0.9 },
+      left_eye: { x: 0.55, y: 0.28, v: 0.9 },
+      right_eye: { x: 0.45, y: 0.28, v: 0.9 },
+      left_ear: { x: 0.6, y: 0.3, v: 0.85 },
+      right_ear: { x: 0.4, y: 0.3, v: 0.85 },
+      left_shoulder: { x: 0.7, y: 0.55, v: 0.85 },
+      right_shoulder: { x: 0.3, y: 0.55, v: 0.85 },
+      left_ankle: { x: 0.6, y: 1.0, v: 0.0 },
+      right_ankle: { x: 0.4, y: 1.0, v: 0.0 },
+    },
+    'close_up'
+  );
+  assert.ok(vis > 0.85);
+});

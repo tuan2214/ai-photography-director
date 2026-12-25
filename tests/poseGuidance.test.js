@@ -413,3 +413,191 @@ test('evaluateSegmentRule and PoseGuidanceEngine compensate isotropically across
     );
   }
 });
+
+import { computePoseMetrics } from '../src/layer4/poseMetrics.js';
+
+test('computePoseMetrics computes 16 portrait metrics, detects stiff front-on pose vs relaxed 3/4 pose', () => {
+  // Stiff straight-on pose: wide level shoulders, straight arms pinned down, aligned hips
+  const stiff = {
+    nose: { x: 0.5, y: 0.18, v: 0.95 },
+    left_eye: { x: 0.53, y: 0.16, v: 0.95 },
+    right_eye: { x: 0.47, y: 0.16, v: 0.95 },
+    left_ear: { x: 0.56, y: 0.17, v: 0.95 },
+    right_ear: { x: 0.44, y: 0.17, v: 0.95 },
+    left_shoulder: { x: 0.64, y: 0.28, v: 0.95 },
+    right_shoulder: { x: 0.36, y: 0.28, v: 0.95 },
+    left_elbow: { x: 0.65, y: 0.45, v: 0.95 },
+    right_elbow: { x: 0.35, y: 0.45, v: 0.95 },
+    left_wrist: { x: 0.65, y: 0.62, v: 0.95 },
+    right_wrist: { x: 0.35, y: 0.62, v: 0.95 },
+    left_hip: { x: 0.6, y: 0.64, v: 0.95 },
+    right_hip: { x: 0.4, y: 0.64, v: 0.95 },
+    left_knee: { x: 0.6, y: 0.8, v: 0.95 },
+    right_knee: { x: 0.4, y: 0.8, v: 0.95 },
+    left_ankle: { x: 0.6, y: 0.95, v: 0.95 },
+    right_ankle: { x: 0.4, y: 0.95, v: 0.95 },
+  };
+  const mStiff = computePoseMetrics(stiff, {
+    aspectRatio: 1,
+    minJointVisibility: config.subjects.minJointVisibility,
+    poseConfig: config.pose,
+  });
+  assert.equal(mStiff.postureQuality.isStiffFrontOn, true);
+  assert.ok(mStiff.postureQuality.cues.includes('rotate_shoulders_3_4'));
+  assert.ok(mStiff.postureQuality.cues.includes('relax_arms'));
+  assert.ok(mStiff.postureQuality.cues.includes('shift_hip_weight'));
+  for (const key of [
+    'shoulderYawDeg',
+    'shoulderTiltDeg',
+    'torsoLeanDeg',
+    'headTiltDeg',
+    'headYawRatio',
+    'chinPitchRatio',
+    'leftElbowAngleDeg',
+    'rightElbowAngleDeg',
+    'leftArmRaiseDeg',
+    'rightArmRaiseDeg',
+    'leftWristHeightRatio',
+    'rightWristHeightRatio',
+    'leftKneeAngleDeg',
+    'rightKneeAngleDeg',
+    'hipShiftRatio',
+    'stanceWidthRatio',
+  ]) {
+    assert.ok(Number.isFinite(mStiff[key]), `expected finite ${key}, got ${mStiff[key]}`);
+  }
+
+  // Relaxed 3/4 pose: turned shoulders, bent relaxed elbows lifted slightly, subtle hip shift
+  const relaxed = {
+    ...stiff,
+    left_shoulder: { x: 0.61, y: 0.28, v: 0.95 },
+    right_shoulder: { x: 0.39, y: 0.29, v: 0.95 },
+    left_elbow: { x: 0.7, y: 0.43, v: 0.95 },
+    left_wrist: { x: 0.62, y: 0.54, v: 0.95 },
+    right_elbow: { x: 0.3, y: 0.43, v: 0.95 },
+    right_wrist: { x: 0.4, y: 0.52, v: 0.95 },
+    left_hip: { x: 0.62, y: 0.64, v: 0.95 },
+    right_hip: { x: 0.43, y: 0.64, v: 0.95 },
+    left_ankle: { x: 0.61, y: 0.95, v: 0.95 },
+    right_ankle: { x: 0.41, y: 0.95, v: 0.95 },
+  };
+  const mRelaxed = computePoseMetrics(relaxed, {
+    aspectRatio: 1,
+    minJointVisibility: config.subjects.minJointVisibility,
+    poseConfig: config.pose,
+  });
+  assert.equal(mRelaxed.postureQuality.isStiffFrontOn, false);
+  assert.ok(
+    mRelaxed.postureQuality.naturalPoseScore > mStiff.postureQuality.naturalPoseScore,
+    `relaxed (${mRelaxed.postureQuality.naturalPoseScore}) should beat stiff (${mStiff.postureQuality.naturalPoseScore})`
+  );
+
+  // All 16 rules work via evaluateSegmentRule
+  const allRules = [
+    'shoulder_yaw_deg',
+    'shoulder_tilt_deg',
+    'left_elbow_angle',
+    'right_elbow_angle',
+    'left_knee_angle',
+    'right_knee_angle',
+    'head_tilt_deg',
+    'torso_lean_deg',
+    'head_yaw_ratio',
+    'chin_pitch_ratio',
+    'left_arm_raise_deg',
+    'right_arm_raise_deg',
+    'left_wrist_height_ratio',
+    'right_wrist_height_ratio',
+    'hip_shift_ratio',
+    'stance_width_ratio',
+  ];
+  for (const r of allRules) {
+    const res = evaluateSegmentRule(r, relaxed, [0, 180], 0.5, {
+      aspectRatio: 1,
+      poseConfig: config.pose,
+    });
+    assert.equal(res.available, true, `expected rule ${r} available`);
+    assert.ok(Number.isFinite(res.deviation));
+  }
+});
+
+test('PoseGuidanceEngine picks largest deviation within priority tier and applies per-segment lock hysteresis', () => {
+  const sameTierPose = [
+    {
+      id: 'same_tier_test',
+      svgFile: 'same_tier_test.svg',
+      viewBox: '0 0 1000 1000',
+      compatible: {
+        cameraMode: ['rear'],
+        frameScale: ['half_body'],
+        cameraAngleGroup: ['eye'],
+        postureBase: ['standing'],
+      },
+      scaleAxis: 'shoulder_width',
+      anchorNorm: { x: 0.5, y: 0.5 },
+      segments: [
+        { id: 'seg-head', priority: 1, rule: 'head_tilt_deg', range: [0, 10] },
+        { id: 'seg-left-arm', priority: 1, rule: 'left_elbow_angle', range: [70, 100] },
+      ],
+    },
+  ];
+
+  const engine = new PoseGuidanceEngine({ config, posesConfig: sameTierPose });
+
+  // head tilt ~14° (small deviation), elbow ~180° (huge deviation) -> seg-left-arm wins within tier 1
+  const fbDev = engine.update({
+    perception: makePerception({
+      subjects: {
+        landmarks2D: makeLandmarks({
+          left_eye: { x: 0.55, y: 0.225, v: 0.95 },
+          right_eye: { x: 0.45, y: 0.2, v: 0.95 },
+          left_shoulder: { x: 0.64, y: 0.3, v: 0.95 },
+          left_elbow: { x: 0.64, y: 0.45, v: 0.95 },
+          left_wrist: { x: 0.64, y: 0.6, v: 0.95 },
+        }),
+      },
+    }),
+    frameMeta: makeFrameMeta(),
+    enabled: true,
+  });
+  assert.equal(fbDev.activeSegmentId, 'seg-left-arm');
+
+  // Lock both segments cleanly
+  const locked = engine.update({
+    perception: makePerception(),
+    frameMeta: makeFrameMeta(),
+    enabled: true,
+  });
+  assert.equal(locked.isPoseLocked, true);
+  assert.equal(locked.activeSegmentId, null);
+
+  // Small jitter outside [0, 10] but inside relaxed hysteresis margin [0, 14] stays locked
+  const tinyDrift = engine.update({
+    perception: makePerception({
+      subjects: {
+        landmarks2D: makeLandmarks({
+          left_eye: { x: 0.55, y: 0.222, v: 0.95 }, // ~12.4°
+          right_eye: { x: 0.45, y: 0.2, v: 0.95 },
+        }),
+      },
+    }),
+    frameMeta: makeFrameMeta(),
+    enabled: true,
+  });
+  assert.equal(tinyDrift.isPoseLocked, true);
+
+  // Large sustained drift outside relaxed band unlocks only after segmentUnlockFrames (2) consecutive frames
+  const bigDrift = makePerception({
+    subjects: {
+      landmarks2D: makeLandmarks({
+        left_eye: { x: 0.55, y: 0.27, v: 0.95 }, // ~35°
+        right_eye: { x: 0.45, y: 0.2, v: 0.95 },
+      }),
+    },
+  });
+  const miss1 = engine.update({ perception: bigDrift, frameMeta: makeFrameMeta(), enabled: true });
+  assert.equal(miss1.isPoseLocked, true); // 1st miss absorbed
+  const miss2 = engine.update({ perception: bigDrift, frameMeta: makeFrameMeta(), enabled: true });
+  assert.equal(miss2.isPoseLocked, false);
+  assert.equal(miss2.activeSegmentId, 'seg-head');
+});

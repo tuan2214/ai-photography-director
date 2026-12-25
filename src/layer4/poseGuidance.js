@@ -2,20 +2,22 @@
  * Layer 4 — 2D Pose Matching & Guidance Engine (Spec §5.2 Step 2b, Schema 14.5a / 14.5b).
  *
  * Pure ESM module: zero DOM dependencies, zero imports from Layers 5/6/core.
+ * Supports 16 biomechanical rules, rear vs front camera priority orders, largest-deviation
+ * selection within highest priority tier, and per-segment lock hysteresis against jitter.
  * Works safely even when `posesConfig` is empty or SVG files are not yet supplied (Machine B).
  */
 
 import { CAMERA_MODES, validatePoseConfig } from '../contracts/schemas.js';
+import { computePoseMetrics } from './poseMetrics.js';
 
-const CANONICAL_SEGMENT_ORDER = Object.freeze([
-  'seg-torso',
-  'seg-left-arm',
-  'seg-right-arm',
-  'seg-legs',
-  'seg-head',
+const RATIO_RULE_SET = new Set([
+  'head_yaw_ratio',
+  'chin_pitch_ratio',
+  'left_wrist_height_ratio',
+  'right_wrist_height_ratio',
+  'hip_shift_ratio',
+  'stance_width_ratio',
 ]);
-
-const RAD_TO_DEG = 180 / Math.PI;
 
 function getFrameAspectRatio(frameMeta) {
   const aw = frameMeta?.analysisSize?.width;
@@ -48,171 +50,171 @@ function getValidPoint(landmarks2D, name, minVisibility = 0) {
   return pt;
 }
 
-function interiorAngleDeg(a, b, c, aspectRatio = 1) {
-  const ux = (a.x - b.x) * aspectRatio;
-  const uy = a.y - b.y;
-  const vx = (c.x - b.x) * aspectRatio;
-  const vy = c.y - b.y;
-  const magU = Math.hypot(ux, uy);
-  const magV = Math.hypot(vx, vy);
-  if (magU < 1e-6 || magV < 1e-6) return null;
-  const cos = clamp((ux * vx + uy * vy) / (magU * magV), -1, 1);
-  return Math.acos(cos) * RAD_TO_DEG;
-}
-
-function midpoint(a, b) {
-  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+function getMetricForRule(rule, metrics, unsigned) {
+  let raw = null;
+  switch (rule) {
+    case 'shoulder_yaw_deg':
+      raw = metrics.shoulderYawDeg;
+      break;
+    case 'shoulder_tilt_deg':
+      raw = metrics.shoulderTiltDeg;
+      break;
+    case 'left_elbow_angle':
+      raw = metrics.leftElbowAngleDeg;
+      break;
+    case 'right_elbow_angle':
+      raw = metrics.rightElbowAngleDeg;
+      break;
+    case 'left_knee_angle':
+      raw = metrics.leftKneeAngleDeg;
+      break;
+    case 'right_knee_angle':
+      raw = metrics.rightKneeAngleDeg;
+      break;
+    case 'head_tilt_deg':
+      raw = metrics.headTiltDeg;
+      break;
+    case 'torso_lean_deg':
+      raw = metrics.torsoLeanDeg;
+      break;
+    case 'head_yaw_ratio':
+      raw = metrics.headYawRatio;
+      break;
+    case 'chin_pitch_ratio':
+      raw = metrics.chinPitchRatio;
+      break;
+    case 'left_arm_raise_deg':
+      raw = metrics.leftArmRaiseDeg;
+      break;
+    case 'right_arm_raise_deg':
+      raw = metrics.rightArmRaiseDeg;
+      break;
+    case 'left_wrist_height_ratio':
+      raw = metrics.leftWristHeightRatio;
+      break;
+    case 'right_wrist_height_ratio':
+      raw = metrics.rightWristHeightRatio;
+      break;
+    case 'hip_shift_ratio':
+      raw = metrics.hipShiftRatio;
+      break;
+    case 'stance_width_ratio':
+      raw = metrics.stanceWidthRatio;
+      break;
+    default:
+      return null;
+  }
+  if (raw === null || !Number.isFinite(raw)) return null;
+  if (
+    unsigned &&
+    (rule === 'shoulder_tilt_deg' ||
+      rule === 'head_tilt_deg' ||
+      rule === 'torso_lean_deg' ||
+      rule === 'chin_pitch_ratio')
+  ) {
+    return Math.abs(raw);
+  }
+  return raw;
 }
 
 /**
  * Evaluate a single 2D pose segment rule against `landmarks2D`.
- *
- * Supported rules:
- * - `shoulder_yaw_deg`
- * - `shoulder_tilt_deg`
- * - `left_elbow_angle`
- * - `right_elbow_angle`
- * - `head_tilt_deg`
- * - `left_knee_angle`
- * - `right_knee_angle`
- * - `torso_lean_deg`
+ * Supports all 16 rules from `poseMetrics.js`.
  *
  * @param {string} rule
  * @param {Record<string, { x: number, y: number, v: number }>} landmarks2D
  * @param {[number, number]} range
  * @param {number} [minJointVisibility=0]
- * @param {{ aspectRatio?: number, nominalShoulderTorsoRatio?: number }} [options={}]
- * @returns {{ available: boolean, value: number | null, pass: boolean }}
+ * @param {{ aspectRatio?: number, nominalShoulderTorsoRatio?: number, deviationMinSpan?: number, poseConfig?: Record<string, any> }} [options={}]
+ * @returns {{ available: boolean, value: number | null, pass: boolean, deviation: number, direction: 'low' | 'high' | null }}
  */
-export function evaluateSegmentRule(rule, landmarks2D, range, minJointVisibility = 0, options = {}) {
+export function evaluateSegmentRule(
+  rule,
+  landmarks2D,
+  range,
+  minJointVisibility = 0,
+  options = {}
+) {
   if (!landmarks2D || !Array.isArray(range) || range.length !== 2) {
-    return { available: false, value: null, pass: false };
+    return { available: false, value: null, pass: false, deviation: 0, direction: null };
   }
+
   const aspectRatio =
     Number.isFinite(options?.aspectRatio) && options.aspectRatio > 0 ? options.aspectRatio : 1;
-  const nominalRatio = options?.nominalShoulderTorsoRatio;
+  const nominalRatio =
+    options?.nominalShoulderTorsoRatio ?? options?.poseConfig?.nominalShoulderTorsoRatio;
+
+  if (rule === 'shoulder_yaw_deg') {
+    const ls = getValidPoint(landmarks2D, 'left_shoulder', minJointVisibility);
+    const rs = getValidPoint(landmarks2D, 'right_shoulder', minJointVisibility);
+    const lh = getValidPoint(landmarks2D, 'left_hip', minJointVisibility);
+    const rh = getValidPoint(landmarks2D, 'right_hip', minJointVisibility);
+    if (ls && rs && lh && rh && (!Number.isFinite(nominalRatio) || nominalRatio <= 0)) {
+      throw new TypeError(
+        'options.nominalShoulderTorsoRatio must be a positive finite number'
+      );
+    }
+  }
+
+  // Allow direct calls with minimal `{ nominalShoulderTorsoRatio }` for backward compat
+  const safePoseConfig = options?.poseConfig
+    ? options.poseConfig
+    : {
+        nominalShoulderTorsoRatio: Number.isFinite(nominalRatio) && nominalRatio > 0 ? nominalRatio : 1,
+        stiffShoulderYawMaxDeg: 0,
+        stiffArmRaiseMaxDeg: 0,
+        stiffElbowStraightMinDeg: 180,
+        stiffHipShiftMax: 0,
+        idealShoulderYawRange: [0, 90],
+        idealHeadTiltMaxDeg: 90,
+        idealTorsoLeanMaxDeg: 90,
+        idealArmRaiseRange: [0, 180],
+        idealElbowBendRange: [0, 180],
+        idealStanceWidthRange: [0, 5],
+        idealHipShiftRange: [0, 5],
+        naturalScoreWeights: {
+          shoulderAngle: 1,
+          armRelaxation: 1,
+          headBalance: 1,
+          torsoStability: 1,
+          lowerBodyBalance: 1,
+        },
+      };
+
+  const metrics = computePoseMetrics(landmarks2D, {
+    aspectRatio,
+    minJointVisibility,
+    poseConfig: safePoseConfig,
+  });
+
   const [minVal, maxVal] = range;
   const unsigned = minVal >= 0;
-  let value = null;
-
-  switch (rule) {
-    case 'shoulder_yaw_deg': {
-      const ls = getValidPoint(landmarks2D, 'left_shoulder', minJointVisibility);
-      const rs = getValidPoint(landmarks2D, 'right_shoulder', minJointVisibility);
-      if (!ls || !rs) break;
-
-      const lh = getValidPoint(landmarks2D, 'left_hip', minJointVisibility);
-      const rh = getValidPoint(landmarks2D, 'right_hip', minJointVisibility);
-      const shoulderWidth = Math.hypot((ls.x - rs.x) * aspectRatio, ls.y - rs.y);
-
-      if (lh && rh) {
-        const torsoHeight = Math.hypot(
-          ((ls.x + rs.x) / 2 - (lh.x + rh.x) / 2) * aspectRatio,
-          (ls.y + rs.y) / 2 - (lh.y + rh.y) / 2
-        );
-        if (torsoHeight > 1e-6) {
-          if (!Number.isFinite(nominalRatio) || nominalRatio <= 0) {
-            throw new TypeError(
-              'options.nominalShoulderTorsoRatio must be a positive finite number'
-            );
-          }
-          const cosRatio = clamp(shoulderWidth / (torsoHeight * nominalRatio), 0, 1);
-          value = Math.acos(cosRatio) * RAD_TO_DEG;
-          break;
-        }
-      }
-      value = Math.abs(
-        Math.atan2(rs.y - ls.y, Math.max(Math.abs(rs.x - ls.x) * aspectRatio, 1e-6)) * RAD_TO_DEG
-      );
-      break;
-    }
-
-    case 'shoulder_tilt_deg': {
-      const ls = getValidPoint(landmarks2D, 'left_shoulder', minJointVisibility);
-      const rs = getValidPoint(landmarks2D, 'right_shoulder', minJointVisibility);
-      if (!ls || !rs) break;
-      const deg = Math.atan2(ls.y - rs.y, (ls.x - rs.x) * aspectRatio) * RAD_TO_DEG;
-      value = unsigned ? Math.abs(deg) : deg;
-      break;
-    }
-
-    case 'left_elbow_angle': {
-      const a = getValidPoint(landmarks2D, 'left_shoulder', minJointVisibility);
-      const b = getValidPoint(landmarks2D, 'left_elbow', minJointVisibility);
-      const c = getValidPoint(landmarks2D, 'left_wrist', minJointVisibility);
-      if (a && b && c) value = interiorAngleDeg(a, b, c, aspectRatio);
-      break;
-    }
-
-    case 'right_elbow_angle': {
-      const a = getValidPoint(landmarks2D, 'right_shoulder', minJointVisibility);
-      const b = getValidPoint(landmarks2D, 'right_elbow', minJointVisibility);
-      const c = getValidPoint(landmarks2D, 'right_wrist', minJointVisibility);
-      if (a && b && c) value = interiorAngleDeg(a, b, c, aspectRatio);
-      break;
-    }
-
-    case 'left_knee_angle': {
-      const a = getValidPoint(landmarks2D, 'left_hip', minJointVisibility);
-      const b = getValidPoint(landmarks2D, 'left_knee', minJointVisibility);
-      const c = getValidPoint(landmarks2D, 'left_ankle', minJointVisibility);
-      if (a && b && c) value = interiorAngleDeg(a, b, c, aspectRatio);
-      break;
-    }
-
-    case 'right_knee_angle': {
-      const a = getValidPoint(landmarks2D, 'right_hip', minJointVisibility);
-      const b = getValidPoint(landmarks2D, 'right_knee', minJointVisibility);
-      const c = getValidPoint(landmarks2D, 'right_ankle', minJointVisibility);
-      if (a && b && c) value = interiorAngleDeg(a, b, c, aspectRatio);
-      break;
-    }
-
-    case 'head_tilt_deg': {
-      let le = getValidPoint(landmarks2D, 'left_eye', minJointVisibility);
-      let re = getValidPoint(landmarks2D, 'right_eye', minJointVisibility);
-      if (!le || !re) {
-        le = getValidPoint(landmarks2D, 'left_ear', minJointVisibility);
-        re = getValidPoint(landmarks2D, 'right_ear', minJointVisibility);
-      }
-      if (!le || !re) break;
-      // Vector right->left eye stays near +x axis for a person facing camera upright.
-      const dx = (le.x - re.x) * aspectRatio;
-      const dy = le.y - re.y;
-      let deg = Math.atan2(dy, Math.abs(dx) < 1e-6 ? 1e-6 : dx) * RAD_TO_DEG;
-      if (deg > 90) deg -= 180;
-      if (deg < -90) deg += 180;
-      value = unsigned ? Math.abs(deg) : deg;
-      break;
-    }
-
-    case 'torso_lean_deg': {
-      const ls = getValidPoint(landmarks2D, 'left_shoulder', minJointVisibility);
-      const rs = getValidPoint(landmarks2D, 'right_shoulder', minJointVisibility);
-      const lh = getValidPoint(landmarks2D, 'left_hip', minJointVisibility);
-      const rh = getValidPoint(landmarks2D, 'right_hip', minJointVisibility);
-      if (!ls || !rs || !lh || !rh) break;
-      const midS = midpoint(ls, rs);
-      const midH = midpoint(lh, rh);
-      const dx = (midS.x - midH.x) * aspectRatio;
-      const dy = midH.y - midS.y;
-      const deg = Math.atan2(dx, Math.max(Math.abs(dy), 1e-6)) * RAD_TO_DEG;
-      value = unsigned ? Math.abs(deg) : deg;
-      break;
-    }
-
-    default:
-      return { available: false, value: null, pass: false };
-  }
+  const value = getMetricForRule(rule, metrics, unsigned);
 
   if (value === null || !Number.isFinite(value)) {
-    return { available: false, value: null, pass: false };
+    return { available: false, value: null, pass: false, deviation: 0, direction: null };
   }
-  return {
-    available: true,
-    value,
-    pass: value >= minVal && value <= maxVal,
-  };
+
+  const pass = value >= minVal && value <= maxVal;
+  let deviation = 0;
+  let direction = null;
+  if (!pass) {
+    const minSpan = Number.isFinite(options?.deviationMinSpan) && options.deviationMinSpan > 0
+      ? options.deviationMinSpan
+      : RATIO_RULE_SET.has(rule)
+        ? 0.1
+        : 5;
+    const span = Math.max(maxVal - minVal, minSpan);
+    if (value < minVal) {
+      deviation = (minVal - value) / span;
+      direction = 'low';
+    } else {
+      deviation = (value - maxVal) / span;
+      direction = 'high';
+    }
+  }
+
+  return { available: true, value, pass, deviation, direction };
 }
 
 /**
@@ -228,21 +230,25 @@ export function resolveCameraMode({ frameMeta = null, cameraMode = 'auto' } = {}
   return frameMeta?.cameraFacing === 'front' ? 'front_handheld' : 'rear';
 }
 
-function canonicalRank(segmentId) {
-  const idx = CANONICAL_SEGMENT_ORDER.indexOf(segmentId);
-  return idx === -1 ? CANONICAL_SEGMENT_ORDER.length : idx;
+function priorityRank(segmentId, orderList) {
+  const idx = Array.isArray(orderList) ? orderList.indexOf(segmentId) : -1;
+  return idx === -1 ? (orderList?.length ?? 0) : idx;
 }
 
-function sortSegmentsForMode(segments, resolvedCameraMode, handheldIgnoreSegments) {
+function filterAndOrderSegments(segments, resolvedCameraMode, poseConfig) {
   const ignoreSet =
-    resolvedCameraMode === 'front_handheld' ? new Set(handheldIgnoreSegments || []) : new Set();
+    resolvedCameraMode === 'front_handheld'
+      ? new Set(poseConfig.handheldIgnoreSegments || [])
+      : new Set();
+  const orderList =
+    resolvedCameraMode === 'rear' ? poseConfig.rearPriorityOrder : poseConfig.frontPriorityOrder;
 
   return segments
     .filter((seg) => !ignoreSet.has(seg.id))
     .slice()
     .sort((a, b) => {
       if (a.priority !== b.priority) return a.priority - b.priority;
-      return canonicalRank(a.id) - canonicalRank(b.id);
+      return priorityRank(a.id, orderList) - priorityRank(b.id, orderList);
     });
 }
 
@@ -310,6 +316,7 @@ export class PoseGuidanceEngine {
 
     if (this._selectedPoseId && !valid.some((p) => p.id === this._selectedPoseId)) {
       this._selectedPoseId = null;
+      this._resetSegmentLocks();
     }
     this._lastCompatibleIds = this._lastCompatibleIds.filter((id) =>
       valid.some((p) => p.id === id)
@@ -317,15 +324,22 @@ export class PoseGuidanceEngine {
     return valid.length;
   }
 
-  /** Reset smoothing buffers, selection cache, and reset sequence tracking. */
+  _resetSegmentLocks() {
+    /** @type {Map<string, { locked: boolean, missCount: number }>} */
+    this._segmentStates = new Map();
+  }
+
+  /** Reset smoothing buffers, selection cache, segment locks, and reset sequence tracking. */
   reset() {
     this._lastResetSeq = null;
+    this._lastCameraMode = null;
     this._selectedPoseId = null;
     /** @type {string[]} */
     this._lastCompatibleIds = [];
     this._smoothX = null;
     this._smoothY = null;
     this._smoothScale = null;
+    this._resetSegmentLocks();
   }
 
   /**
@@ -377,7 +391,11 @@ export class PoseGuidanceEngine {
     const baseIdx = currentIdx === -1 ? 0 : currentIdx;
     const delta = Number.isFinite(step) ? Math.trunc(step) : 1;
     const nextIdx = (((baseIdx + delta) % len) + len) % len;
-    this._selectedPoseId = this._lastCompatibleIds[nextIdx];
+    const nextId = this._lastCompatibleIds[nextIdx];
+    if (nextId !== this._selectedPoseId) {
+      this._selectedPoseId = nextId;
+      this._resetSegmentLocks();
+    }
     return this._selectedPoseId;
   }
 
@@ -407,7 +425,9 @@ export class PoseGuidanceEngine {
     return {
       xNorm: Number.isFinite(this._smoothX) ? this._smoothX : 0.5,
       yNorm: Number.isFinite(this._smoothY) ? this._smoothY : 0.5,
-      scale: Number.isFinite(this._smoothScale) ? clamp(this._smoothScale, pc.minScale, pc.maxScale) : clamp(1, pc.minScale, pc.maxScale),
+      scale: Number.isFinite(this._smoothScale)
+        ? clamp(this._smoothScale, pc.minScale, pc.maxScale)
+        : clamp(1, pc.minScale, pc.maxScale),
       mirrorX,
     };
   }
@@ -439,6 +459,12 @@ export class PoseGuidanceEngine {
 
     const mirrorX = Boolean(frameMeta?.isMirrored);
     const aspectRatio = getFrameAspectRatio(frameMeta);
+    const resolvedMode = resolveCameraMode({ frameMeta, cameraMode });
+
+    if (this._lastCameraMode !== null && this._lastCameraMode !== resolvedMode) {
+      this._resetSegmentLocks();
+    }
+    this._lastCameraMode = resolvedMode;
 
     if (!enabled) {
       return {
@@ -455,9 +481,13 @@ export class PoseGuidanceEngine {
     const compatible = this.getCompatiblePoses({ frameMeta, perception, cameraMode });
     this._lastCompatibleIds = compatible.map((p) => p.id);
 
+    const prevSelectedId = this._selectedPoseId;
     const selectedPose =
       compatible.find((p) => p.id === this._selectedPoseId) || compatible[0] || null;
     this._selectedPoseId = selectedPose ? selectedPose.id : null;
+    if (this._selectedPoseId !== prevSelectedId) {
+      this._resetSegmentLocks();
+    }
 
     const subjects = perception?.subjects;
     const personCount = subjects?.personCount ?? 0;
@@ -493,32 +523,83 @@ export class PoseGuidanceEngine {
       aspectRatio,
     });
 
-    const resolvedMode = resolveCameraMode({ frameMeta, cameraMode });
-    const orderedSegments = sortSegmentsForMode(
-      selectedPose.segments,
-      resolvedMode,
-      pc.handheldIgnoreSegments
-    );
-
+    const orderedSegments = filterAndOrderSegments(selectedPose.segments, resolvedMode, pc);
     const minJointVis = this.config.subjects?.minJointVisibility ?? 0;
     const landmarks2D = subjects?.landmarks2D || {};
-
-    /** @type {import('../contracts/schemas.js').SegmentId[]} */
-    const lockedSegmentIds = [];
-    /** @type {import('../contracts/schemas.js').SegmentId | null} */
-    let activeSegmentId = null;
-
     const ruleOptions = {
       aspectRatio,
       nominalShoulderTorsoRatio: pc.nominalShoulderTorsoRatio,
+      deviationMinSpan: pc.deviationMinSpan,
+      poseConfig: pc,
     };
+
+    /** @type {import('../contracts/schemas.js').SegmentId[]} */
+    const lockedSegmentIds = [];
+    const failingSegments = [];
+
     for (const seg of orderedSegments) {
       const check = evaluateSegmentRule(seg.rule, landmarks2D, seg.range, minJointVis, ruleOptions);
+      const state = this._segmentStates.get(seg.id) || { locked: false, missCount: 0 };
+
+      let isLocked = false;
       if (check.pass) {
-        lockedSegmentIds.push(seg.id);
-      } else if (activeSegmentId === null) {
-        activeSegmentId = seg.id;
+        state.locked = true;
+        state.missCount = 0;
+        isLocked = true;
+      } else if (state.locked && check.available) {
+        const span = seg.range[1] - seg.range[0];
+        const isRatio = RATIO_RULE_SET.has(seg.rule);
+        const exitMargin = isRatio
+          ? span * pc.segmentExitMarginRatio
+          : Math.max(span * pc.segmentExitMarginRatio, pc.segmentExitMinDeg);
+        const relaxedMin = seg.range[0] - exitMargin;
+        const relaxedMax = seg.range[1] + exitMargin;
+        const stillInRelaxed = check.value >= relaxedMin && check.value <= relaxedMax;
+        if (stillInRelaxed) {
+          state.missCount = 0;
+          isLocked = true;
+        } else {
+          state.missCount += 1;
+          if (state.missCount >= pc.segmentUnlockFrames) {
+            state.locked = false;
+            state.missCount = 0;
+            isLocked = false;
+          } else {
+            isLocked = true;
+          }
+        }
+      } else {
+        state.missCount += 1;
+        if (state.missCount >= pc.segmentUnlockFrames) {
+          state.locked = false;
+          state.missCount = 0;
+          isLocked = false;
+        } else {
+          isLocked = state.locked;
+        }
       }
+
+      this._segmentStates.set(seg.id, state);
+
+      if (isLocked) {
+        lockedSegmentIds.push(seg.id);
+      } else {
+        failingSegments.push({ seg, check });
+      }
+    }
+
+    // Select single activeSegmentId: lowest numeric priority tier, then largest deviation within that tier.
+    let activeSegmentId = null;
+    if (failingSegments.length > 0) {
+      const orderList = resolvedMode === 'rear' ? pc.rearPriorityOrder : pc.frontPriorityOrder;
+      failingSegments.sort((a, b) => {
+        if (a.seg.priority !== b.seg.priority) return a.seg.priority - b.seg.priority;
+        if (Math.abs(b.check.deviation - a.check.deviation) > 1e-6) {
+          return b.check.deviation - a.check.deviation;
+        }
+        return priorityRank(a.seg.id, orderList) - priorityRank(b.seg.id, orderList);
+      });
+      activeSegmentId = failingSegments[0].seg.id;
     }
 
     const isPoseLocked = orderedSegments.length > 0 && activeSegmentId === null;

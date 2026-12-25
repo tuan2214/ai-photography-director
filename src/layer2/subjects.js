@@ -1,11 +1,13 @@
 /**
- * Layer 2 — 2D Subject detection & pure geometric inference.
+ * Layer 2 — 2D Subject detection, multi-person fusion & pure geometric inference.
  *
  * Pure 2D helper functions run in Node.js with zero WASM / zero browser dependencies.
  * `SubjectDetector` dynamically imports `@mediapipe/tasks-vision` ONLY inside `load()`,
  * with GPU -> CPU retry and graceful offline / Safari WebGL fallback.
  *
- * Never computes advice, scores, 3D depth, chair/table detection, or smile/expression judgments.
+ * Uses PoseLandmarker (full) + optional FaceDetector (fast multi-face) + optional
+ * FaceLandmarker (only run when a face is large enough for mesh/blink/yaw detail).
+ * Never computes advice, scores, 3D depth, chair/table detection, or smile judgments.
  */
 
 /** Canonical MediaPipe Pose 33 landmark names (verified against @mediapipe/tasks-vision@1.5.0). */
@@ -64,6 +66,37 @@ export const RIGHT_EYE_INDICES = Object.freeze({
   lower2: 144,
 });
 
+const CORE_POSE_JOINT_KEYS = Object.freeze([
+  'nose',
+  'left_shoulder',
+  'right_shoulder',
+  'left_elbow',
+  'right_elbow',
+  'left_wrist',
+  'right_wrist',
+  'left_hip',
+  'right_hip',
+  'left_knee',
+  'right_knee',
+  'left_ankle',
+  'right_ankle',
+]);
+
+const LOWER_BODY_KEYS = Object.freeze([
+  'left_ankle',
+  'right_ankle',
+  'left_heel',
+  'right_heel',
+  'left_foot_index',
+  'right_foot_index',
+]);
+
+const SCALE_VISIBILITY_KEYS = Object.freeze({
+  close_up: Object.freeze(['nose', 'left_eye', 'right_eye', 'left_ear', 'right_ear', 'left_shoulder', 'right_shoulder']),
+  half_body: Object.freeze(['nose', 'left_shoulder', 'right_shoulder', 'left_elbow', 'right_elbow', 'left_wrist', 'right_wrist', 'left_hip', 'right_hip']),
+  full_body: CORE_POSE_JOINT_KEYS,
+});
+
 const FACE_POSE_KEYS = Object.freeze([
   'nose',
   'left_eye_inner',
@@ -86,21 +119,7 @@ const FACE_OCCLUSION_KEYS = Object.freeze([
   'mouth_right',
 ]);
 
-const CLIP_CHECK_JOINTS = Object.freeze([
-  'nose',
-  'left_shoulder',
-  'right_shoulder',
-  'left_elbow',
-  'right_elbow',
-  'left_wrist',
-  'right_wrist',
-  'left_hip',
-  'right_hip',
-  'left_knee',
-  'right_knee',
-  'left_ankle',
-  'right_ankle',
-]);
+const CLIP_CHECK_JOINTS = CORE_POSE_JOINT_KEYS;
 
 const JOINT_PARENTS = Object.freeze({
   left_elbow: 'left_shoulder',
@@ -118,6 +137,7 @@ const JOINT_PARENTS = Object.freeze({
 const FACE_MESH_NOSE_TIP = 1;
 const FACE_MESH_LEFT_CHEEK = 234;
 const FACE_MESH_RIGHT_CHEEK = 454;
+const RAD_TO_DEG = 180 / Math.PI;
 
 /**
  * Clamp value to [min, max].
@@ -143,6 +163,56 @@ function dist2D(a, b) {
 }
 
 /**
+ * Interior angle at vertex `b` in degrees, optionally aspect-ratio compensated.
+ * @param {{ x: number, y: number }} a
+ * @param {{ x: number, y: number }} b
+ * @param {{ x: number, y: number }} c
+ * @param {number} [aspectRatio=1]
+ * @returns {number | null}
+ */
+function interiorAngleDeg(a, b, c, aspectRatio = 1) {
+  const ux = (a.x - b.x) * aspectRatio;
+  const uy = a.y - b.y;
+  const vx = (c.x - b.x) * aspectRatio;
+  const vy = c.y - b.y;
+  const magU = Math.hypot(ux, uy);
+  const magV = Math.hypot(vx, vy);
+  if (magU < 1e-6 || magV < 1e-6) return null;
+  const cos = clamp((ux * vx + uy * vy) / (magU * magV), -1, 1);
+  return Math.acos(cos) * RAD_TO_DEG;
+}
+
+/**
+ * Box center helper.
+ * @param {{ x: number, y: number, w: number, h: number } | null} box
+ * @returns {{ x: number, y: number } | null}
+ */
+function boxCenter(box) {
+  if (!box) return null;
+  return { x: box.x + box.w / 2, y: box.y + box.h / 2 };
+}
+
+/**
+ * Axis-aligned normalized bounding box IoU in [0, 1].
+ * @param {{ x: number, y: number, w: number, h: number } | null} a
+ * @param {{ x: number, y: number, w: number, h: number } | null} b
+ * @returns {number}
+ */
+export function computeBoxIoU(a, b) {
+  if (!a || !b) return 0;
+  const ix1 = Math.max(a.x, b.x);
+  const iy1 = Math.max(a.y, b.y);
+  const ix2 = Math.min(a.x + a.w, b.x + b.w);
+  const iy2 = Math.min(a.y + a.h, b.y + b.h);
+  const iw = Math.max(0, ix2 - ix1);
+  const ih = Math.max(0, iy2 - iy1);
+  const inter = iw * ih;
+  if (inter <= 0) return 0;
+  const union = a.w * a.h + b.w * b.h - inter;
+  return union > 0 ? clamp(inter / union, 0, 1) : 0;
+}
+
+/**
  * Create an empty Schema 14.3 `subjects` payload.
  */
 function createEmptySubjects() {
@@ -156,6 +226,37 @@ function createEmptySubjects() {
     avgVisibility: 0,
     landmarks2D: {},
   };
+}
+
+/**
+ * Normalize a MediaPipe FaceDetector detection boundingBox (pixel coords) to [0, 1] box.
+ * @param {{ boundingBox?: { originX: number, originY: number, width: number, height: number }, categories?: Array<{ score?: number }> }} detection
+ * @param {number} sourceWidth
+ * @param {number} sourceHeight
+ * @returns {{ box: { x: number, y: number, w: number, h: number }, score: number } | null}
+ */
+export function normalizeDetectorFaceBox(detection, sourceWidth, sourceHeight) {
+  const bb = detection?.boundingBox;
+  if (
+    !bb ||
+    !Number.isFinite(sourceWidth) ||
+    !Number.isFinite(sourceHeight) ||
+    sourceWidth <= 0 ||
+    sourceHeight <= 0
+  ) {
+    return null;
+  }
+  const x = clamp(bb.originX / sourceWidth, 0, 1);
+  const y = clamp(bb.originY / sourceHeight, 0, 1);
+  const x2 = clamp((bb.originX + bb.width) / sourceWidth, x, 1);
+  const y2 = clamp((bb.originY + bb.height) / sourceHeight, y, 1);
+  const w = x2 - x;
+  const h = y2 - y;
+  if (w <= 0 || h <= 0) return null;
+  const score = Number.isFinite(detection?.categories?.[0]?.score)
+    ? detection.categories[0].score
+    : 0.5;
+  return { box: { x, y, w, h }, score };
 }
 
 /**
@@ -338,6 +439,279 @@ export function computeAvgVisibility(landmarks2D) {
 }
 
 /**
+ * Compute average visibility only over core joints relevant to `frameScale`,
+ * preventing out-of-frame ankles/fingers from dragging down `avgVisibility`.
+ *
+ * @param {Record<string, { v?: number }>} landmarks2D
+ * @param {'full_body' | 'half_body' | 'close_up' | null} frameScale
+ * @returns {number}
+ */
+export function computeScaleAwareVisibility(landmarks2D, frameScale) {
+  if (!landmarks2D || typeof landmarks2D !== 'object') return 0;
+  const keys = SCALE_VISIBILITY_KEYS[frameScale] || CORE_POSE_JOINT_KEYS;
+  let sum = 0;
+  let count = 0;
+  for (const key of keys) {
+    const pt = landmarks2D[key];
+    if (pt && Number.isFinite(pt.v)) {
+      sum += clamp(pt.v, 0, 1);
+      count += 1;
+    }
+  }
+  if (count === 0) return computeAvgVisibility(landmarks2D);
+  return clamp(sum / count, 0, 1);
+}
+
+/**
+ * Pure multi-person fusion: filters noise poses/faces, runs NMS deduplication,
+ * matches faces to poses, counts unmatched valid faces (e.g. occluded 2nd person),
+ * and biases primary subject selection toward `prevPrimaryCenter` to avoid jumps.
+ *
+ * @param {{
+ *   poseList?: Array<Array<{ x: number, y: number, visibility?: number, presence?: number }>>,
+ *   faceMeshList?: Array<Array<{ x: number, y: number, visibility?: number }>>,
+ *   faceBlendList?: Array<any>,
+ *   faceDetections?: Array<{ boundingBox?: { originX: number, originY: number, width: number, height: number }, categories?: Array<{ score?: number }> }>,
+ *   sourceWidth?: number,
+ *   sourceHeight?: number,
+ *   prevPrimaryCenter?: { x: number, y: number } | null,
+ *   subjectsConfig: Record<string, any>
+ * }} params
+ */
+export function fusePersonDetections({
+  poseList = [],
+  faceMeshList = [],
+  faceBlendList = [],
+  faceDetections = [],
+  sourceWidth = 0,
+  sourceHeight = 0,
+  prevPrimaryCenter = null,
+  subjectsConfig,
+}) {
+  if (!subjectsConfig || typeof subjectsConfig !== 'object') {
+    throw new TypeError('subjectsConfig is required');
+  }
+
+  // 1. Filter valid poses
+  const candidatePoses = [];
+  for (const rawPose of Array.isArray(poseList) ? poseList : []) {
+    const map = normalizeLandmarksMap(rawPose);
+    const box = computePrimaryBox(map, subjectsConfig.minPoseBoxJointVisibility);
+    if (!box) continue;
+
+    let validJointCount = 0;
+    let visSum = 0;
+    for (const k of CORE_POSE_JOINT_KEYS) {
+      const pt = map[k];
+      if (pt && Number.isFinite(pt.v)) {
+        visSum += pt.v;
+        if (pt.v >= subjectsConfig.minJointVisibility) {
+          validJointCount += 1;
+        }
+      }
+    }
+
+    const hasUpperAnchor =
+      (map.left_shoulder?.v ?? 0) >= subjectsConfig.minPostureJointVisibility &&
+      (map.right_shoulder?.v ?? 0) >= subjectsConfig.minPostureJointVisibility &&
+      (map.nose?.v ?? 0) >= subjectsConfig.minPostureJointVisibility;
+
+    const area = box.w * box.h;
+    if (area < subjectsConfig.minPersonBoxArea || box.h < subjectsConfig.minPersonBoxHeight) {
+      continue;
+    }
+    if (validJointCount < subjectsConfig.minValidPoseJoints && !hasUpperAnchor) {
+      continue;
+    }
+
+    const quality = visSum / CORE_POSE_JOINT_KEYS.length;
+    candidatePoses.push({
+      map,
+      box,
+      center: boxCenter(box),
+      area,
+      quality,
+    });
+  }
+
+  // 2. NMS deduplicate overlapping poses (higher quality wins)
+  candidatePoses.sort((a, b) => b.quality - a.quality || b.area - a.area);
+  const validPoses = [];
+  for (const cand of candidatePoses) {
+    const isDuplicate = validPoses.some((kept) => {
+      if (computeBoxIoU(cand.box, kept.box) >= subjectsConfig.poseNmsIouMax) {
+        return true;
+      }
+      const dist = dist2D(cand.center, kept.center);
+      return dist < subjectsConfig.poseDuplicateCenterDistMax;
+    });
+    if (!isDuplicate) {
+      validPoses.push(cand);
+    }
+  }
+
+  // 3. Collect and filter faces from both FaceLandmarker (mesh) and FaceDetector
+  const candidateFaces = [];
+  const safeMeshList = Array.isArray(faceMeshList) ? faceMeshList : [];
+  const safeBlendList = Array.isArray(faceBlendList) ? faceBlendList : [];
+  for (let i = 0; i < safeMeshList.length; i += 1) {
+    const mesh = safeMeshList[i];
+    const box = computeFaceBox(mesh, subjectsConfig);
+    if (!box) continue;
+    if (box.h < subjectsConfig.minFaceBoxHeight || box.w < subjectsConfig.minFaceBoxWidth) continue;
+    candidateFaces.push({
+      box,
+      center: boxCenter(box),
+      score: 0.9,
+      mesh,
+      blend: safeBlendList[i] ?? null,
+    });
+  }
+
+  for (const det of Array.isArray(faceDetections) ? faceDetections : []) {
+    const norm = normalizeDetectorFaceBox(det, sourceWidth, sourceHeight);
+    if (!norm) continue;
+    if (norm.score < subjectsConfig.minFaceDetectorConfidence) continue;
+    if (
+      norm.box.h < subjectsConfig.minFaceBoxHeight ||
+      norm.box.w < subjectsConfig.minFaceBoxWidth
+    ) {
+      continue;
+    }
+    candidateFaces.push({
+      box: norm.box,
+      center: boxCenter(norm.box),
+      score: norm.score,
+      mesh: null,
+      blend: null,
+    });
+  }
+
+  // 4. NMS deduplicate faces (prefer entries with full mesh, then higher score/area)
+  candidateFaces.sort((a, b) => {
+    const meshDiff = Number(Boolean(b.mesh)) - Number(Boolean(a.mesh));
+    if (meshDiff !== 0) return meshDiff;
+    if (b.score !== a.score) return b.score - a.score;
+    return b.box.w * b.box.h - a.box.w * a.box.h;
+  });
+  const validFaces = [];
+  for (const face of candidateFaces) {
+    const dup = validFaces.some(
+      (kept) => computeBoxIoU(face.box, kept.box) >= subjectsConfig.faceNmsIouMax
+    );
+    if (!dup) {
+      validFaces.push(face);
+    }
+  }
+
+  // 5. Match faces to poses; unmatched valid faces count as additional people
+  const poseMatches = new Array(validPoses.length).fill(null);
+  let unmatchedFaceCount = 0;
+  const unmatchedFaces = [];
+  const pad = subjectsConfig.facePoseMatchPadding;
+
+  for (const face of validFaces) {
+    let bestIdx = -1;
+    let bestDist = Infinity;
+
+    for (let i = 0; i < validPoses.length; i += 1) {
+      const p = validPoses[i];
+      const expandedX1 = p.box.x - pad;
+      const expandedX2 = p.box.x + p.box.w + pad;
+      const expandedY1 = p.box.y - pad;
+      const expandedUpperY2 = p.box.y + Math.max(p.box.h * 0.55, face.box.h * 1.5) + pad;
+
+      const insideUpper =
+        face.center.x >= expandedX1 &&
+        face.center.x <= expandedX2 &&
+        face.center.y >= expandedY1 &&
+        face.center.y <= expandedUpperY2;
+
+      const headAnchor = p.map.nose || p.center;
+      const d = dist2D(face.center, headAnchor);
+      const poseRadius = Math.max(p.box.w * 0.75, pad * 1.5);
+
+      if ((insideUpper || d <= poseRadius) && d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx >= 0 && poseMatches[bestIdx] === null) {
+      poseMatches[bestIdx] = face;
+    } else if (bestIdx >= 0 && poseMatches[bestIdx] !== null) {
+      // Pose already has a closer face; treat distinct non-overlapping face as another person.
+      unmatchedFaceCount += 1;
+      unmatchedFaces.push(face);
+    } else {
+      unmatchedFaceCount += 1;
+      unmatchedFaces.push(face);
+    }
+  }
+
+  const rawPersonCount = validPoses.length + unmatchedFaceCount;
+
+  // 6. Select primary subject (bias toward prevPrimaryCenter to prevent jumping)
+  let primaryPose = null;
+  let primaryFace = null;
+  let primaryBoxNorm = null;
+  let primaryMap = {};
+
+  if (validPoses.length > 0) {
+    let bestIdx = 0;
+    let bestRank = -Infinity;
+    for (let i = 0; i < validPoses.length; i += 1) {
+      const p = validPoses[i];
+      let rank = p.area + p.quality * 0.1;
+      if (prevPrimaryCenter && Number.isFinite(prevPrimaryCenter.x) && Number.isFinite(prevPrimaryCenter.y)) {
+        const d = dist2D(p.center, prevPrimaryCenter);
+        if (d <= subjectsConfig.primaryTrackMaxDist) {
+          rank += subjectsConfig.primaryTrackBonus;
+        }
+      }
+      if (rank > bestRank) {
+        bestRank = rank;
+        bestIdx = i;
+      }
+    }
+    primaryPose = validPoses[bestIdx];
+    primaryFace = poseMatches[bestIdx];
+    primaryBoxNorm = primaryPose.box;
+    primaryMap = primaryPose.map;
+  } else if (unmatchedFaces.length > 0) {
+    let bestFace = unmatchedFaces[0];
+    let bestRank = -Infinity;
+    for (const f of unmatchedFaces) {
+      let rank = f.box.w * f.box.h;
+      if (prevPrimaryCenter && Number.isFinite(prevPrimaryCenter.x) && Number.isFinite(prevPrimaryCenter.y)) {
+        if (dist2D(f.center, prevPrimaryCenter) <= subjectsConfig.primaryTrackMaxDist) {
+          rank += subjectsConfig.primaryTrackBonus;
+        }
+      }
+      if (rank > bestRank) {
+        bestRank = rank;
+        bestFace = f;
+      }
+    }
+    primaryFace = bestFace;
+    primaryBoxNorm = bestFace.box;
+  }
+
+  return {
+    rawPersonCount,
+    rawPoseCount: validPoses.length,
+    rawFaceCount: validFaces.length,
+    unmatchedFaceCount,
+    primaryPose,
+    primaryFace,
+    primaryMap,
+    primaryBoxNorm,
+    primaryCenter: boxCenter(primaryBoxNorm),
+    faceBoxNorm: primaryFace ? primaryFace.box : computeFaceBox(primaryMap, subjectsConfig),
+  };
+}
+
+/**
  * Detect structural joints clipped outside `[edgeClipMargin, 1 - edgeClipMargin]`.
  * Checks low-visibility limb endpoints only when their parent joint is visible.
  *
@@ -373,17 +747,25 @@ export function detectClippedJoints({ landmarks2D, subjectsConfig }) {
 }
 
 /**
- * Infer 2D frame scale from primary body box, face box, and clipped leg joints.
+ * Infer 2D frame scale from face box, anatomical lower-body visibility, clipped joints,
+ * and bounding box height. Backward compatible when `landmarks2D` is omitted.
  *
  * @param {{
  *   boxNorm: { x: number, y: number, w: number, h: number } | null,
  *   faceBoxNorm?: { x: number, y: number, w: number, h: number } | null,
  *   clippedJoints?: string[],
- *   subjectsConfig: Record<string, number>
+ *   landmarks2D?: Record<string, { x: number, y: number, v: number }> | null,
+ *   subjectsConfig: Record<string, any>
  * }} params
  * @returns {'full_body' | 'half_body' | 'close_up' | null}
  */
-export function inferFrameScale({ boxNorm = null, faceBoxNorm = null, clippedJoints = [], subjectsConfig }) {
+export function inferFrameScale({
+  boxNorm = null,
+  faceBoxNorm = null,
+  clippedJoints = [],
+  landmarks2D = null,
+  subjectsConfig,
+}) {
   if (!subjectsConfig || typeof subjectsConfig !== 'object') {
     throw new TypeError('subjectsConfig is required');
   }
@@ -393,11 +775,44 @@ export function inferFrameScale({ boxNorm = null, faceBoxNorm = null, clippedJoi
     return 'close_up';
   }
 
+  const hasLandmarks = landmarks2D && typeof landmarks2D === 'object' && Object.keys(landmarks2D).length > 0;
+  if (hasLandmarks) {
+    const ls = landmarks2D.left_shoulder;
+    const rs = landmarks2D.right_shoulder;
+    const lh = landmarks2D.left_hip;
+    const rh = landmarks2D.right_hip;
+    const minVis = subjectsConfig.minPostureJointVisibility;
+    if (
+      ls &&
+      rs &&
+      ls.v >= minVis &&
+      rs.v >= minVis &&
+      Math.abs(ls.x - rs.x) >= subjectsConfig.closeUpShoulderWidthMin &&
+      (lh?.v ?? 0) < minVis &&
+      (rh?.v ?? 0) < minVis
+    ) {
+      return 'close_up';
+    }
+  }
+
   const lowerClipped =
     clippedJoints.includes('left_knee') ||
     clippedJoints.includes('right_knee') ||
     clippedJoints.includes('left_ankle') ||
     clippedJoints.includes('right_ankle');
+
+  if (hasLandmarks && boxNorm && Number.isFinite(boxNorm.h)) {
+    const hasLowerAnchor = LOWER_BODY_KEYS.some(
+      (key) => (landmarks2D[key]?.v ?? 0) >= subjectsConfig.minLowerBodyVisibility
+    );
+    if (
+      hasLowerAnchor &&
+      !lowerClipped &&
+      boxNorm.h >= subjectsConfig.fullBodyAnatomyHeightMin
+    ) {
+      return 'full_body';
+    }
+  }
 
   if (boxNorm && Number.isFinite(boxNorm.h) && boxNorm.h >= subjectsConfig.fullBodyHeightMin && !lowerClipped) {
     return 'full_body';
@@ -407,51 +822,136 @@ export function inferFrameScale({ boxNorm = null, faceBoxNorm = null, clippedJoi
 }
 
 /**
- * Infer 2D posture base strictly from shoulder-hip-knee vertical ratios.
- * No 3D depth estimation, no chair/table detection.
+ * Infer 2D posture base (`standing` | `sitting`) using multi-signal 2D biomechanics:
+ * torso/hip-knee ratio, thigh angle from vertical, knee bend angle, leg/torso ratio,
+ * shoulder-to-ankle span fallback when knees are occluded, and upper-body default fallback.
  *
- * @param {{ landmarks2D: Record<string, { x: number, y: number, v: number }>, subjectsConfig: Record<string, number> }} params
+ * @param {{
+ *   landmarks2D: Record<string, { x: number, y: number, v: number }>,
+ *   frameScale?: 'full_body' | 'half_body' | 'close_up' | null,
+ *   aspectRatio?: number,
+ *   subjectsConfig: Record<string, any>
+ * }} params
  * @returns {'standing' | 'sitting' | null}
  */
-export function inferPostureBase({ landmarks2D, subjectsConfig }) {
+export function inferPostureBase({
+  landmarks2D,
+  frameScale = null,
+  aspectRatio = 1,
+  subjectsConfig,
+}) {
   if (!subjectsConfig || typeof subjectsConfig !== 'object') {
     throw new TypeError('subjectsConfig is required');
   }
   if (!landmarks2D || typeof landmarks2D !== 'object') return null;
 
-  const minVis = subjectsConfig.minJointVisibility;
+  const minVis = subjectsConfig.minPostureJointVisibility;
+  const ar = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 1;
 
-  const avgVisibleY = (names) => {
-    let sum = 0;
+  const avgVisiblePoint = (names) => {
+    let sx = 0;
+    let sy = 0;
     let count = 0;
     for (const n of names) {
       const pt = landmarks2D[n];
-      if (pt && Number.isFinite(pt.y) && pt.v >= minVis) {
-        sum += pt.y;
+      if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y) && pt.v >= minVis) {
+        sx += pt.x;
+        sy += pt.y;
         count += 1;
       }
     }
-    return count > 0 ? sum / count : null;
+    return count > 0 ? { x: sx / count, y: sy / count } : null;
   };
 
-  const shoulderY = avgVisibleY(['left_shoulder', 'right_shoulder']);
-  const hipY = avgVisibleY(['left_hip', 'right_hip']);
-  const kneeY = avgVisibleY(['left_knee', 'right_knee']);
+  const shoulder = avgVisiblePoint(['left_shoulder', 'right_shoulder']);
+  if (!shoulder) return null;
 
-  if (shoulderY === null || hipY === null || kneeY === null) {
-    return null;
+  const hip = avgVisiblePoint(['left_hip', 'right_hip']);
+  const knee = avgVisiblePoint(['left_knee', 'right_knee']);
+  const ankle = avgVisiblePoint(['left_ankle', 'right_ankle']);
+
+  // Multi-signal weighted voting when hip + knee are visible
+  if (hip && knee) {
+    let sitScore = 0;
+    let standScore = 0;
+    const torsoDy = Math.abs(hip.y - shoulder.y);
+    const hipKneeDy = Math.abs(knee.y - hip.y);
+
+    // Signal 1: torso / hip-knee vertical ratio
+    if (hipKneeDy <= subjectsConfig.sittingHipKneeDyMax) {
+      sitScore += 1.2;
+    } else if (hipKneeDy < 1e-4 || torsoDy / hipKneeDy >= subjectsConfig.sittingTorsoKneeRatioMin) {
+      sitScore += 1.0;
+    } else {
+      standScore += 1.0;
+    }
+
+    // Signal 2: thigh angle from vertical axis
+    const thighDx = Math.abs(knee.x - hip.x) * ar;
+    const thighAngleDeg = Math.atan2(thighDx, Math.max(hipKneeDy, 1e-5)) * RAD_TO_DEG;
+    if (thighAngleDeg >= subjectsConfig.sittingThighAngleMinDeg) {
+      sitScore += 1.0;
+    } else {
+      standScore += 0.8;
+    }
+
+    // Signal 3: knee bend angle (hip-knee-ankle)
+    if (ankle) {
+      const angles = [];
+      for (const side of ['left', 'right']) {
+        const h = landmarks2D[`${side}_hip`];
+        const k = landmarks2D[`${side}_knee`];
+        const a = landmarks2D[`${side}_ankle`];
+        if (h?.v >= minVis && k?.v >= minVis && a?.v >= minVis) {
+          const deg = interiorAngleDeg(h, k, a, ar);
+          if (deg !== null) angles.push(deg);
+        }
+      }
+      if (angles.length === 0) {
+        const deg = interiorAngleDeg(hip, knee, ankle, ar);
+        if (deg !== null) angles.push(deg);
+      }
+      if (angles.length > 0) {
+        const minKneeDeg = Math.min(...angles);
+        if (minKneeDeg <= subjectsConfig.sittingKneeAngleMaxDeg) {
+          sitScore += 1.4;
+        } else {
+          standScore += 1.1;
+        }
+      }
+
+      // Signal 4: full leg / torso ratio
+      const legDy = Math.abs(ankle.y - hip.y);
+      if (torsoDy > 1e-4) {
+        const legTorsoRatio = legDy / torsoDy;
+        if (legTorsoRatio <= subjectsConfig.sittingLegTorsoRatioMax) {
+          sitScore += 1.0;
+        } else if (legTorsoRatio >= subjectsConfig.standingLegTorsoRatioMin) {
+          standScore += 1.0;
+        }
+      }
+    }
+
+    return sitScore > standScore ? 'sitting' : 'standing';
   }
 
-  const torsoDy = Math.abs(hipY - shoulderY);
-  const hipKneeDy = Math.abs(kneeY - hipY);
+  // Fallback when knees are occluded by props/flowers/documents, but shoulders + ankles are visible
+  const ls = landmarks2D.left_shoulder;
+  const rs = landmarks2D.right_shoulder;
+  if (ls?.v >= minVis && rs?.v >= minVis && ankle) {
+    const shoulderSpan = Math.max(Math.hypot((ls.x - rs.x) * ar, ls.y - rs.y), 1e-4);
+    const fullSpan = Math.abs(ankle.y - shoulder.y);
+    if (fullSpan / shoulderSpan >= subjectsConfig.standingFullSpanShoulderRatio) {
+      return 'standing';
+    }
+  }
 
-  if (hipKneeDy <= subjectsConfig.sittingHipKneeDyMax) {
-    return 'sitting';
+  // Upper-body / close-up shots or heavily occluded legs fall back to configured posture
+  if (frameScale === 'half_body' || frameScale === 'close_up' || frameScale === null) {
+    return subjectsConfig.defaultUpperBodyPosture;
   }
-  if (hipKneeDy < 1e-4 || torsoDy / hipKneeDy >= subjectsConfig.sittingTorsoKneeRatioMin) {
-    return 'sitting';
-  }
-  return 'standing';
+
+  return subjectsConfig.defaultUpperBodyPosture;
 }
 
 /**
@@ -606,7 +1106,7 @@ export function detectObjectiveFaceIssues({
 }
 
 /**
- * Lazy-loaded MediaPipe Tasks Vision wrapper for 2D Pose + Face detection.
+ * Lazy-loaded MediaPipe Tasks Vision wrapper for 2D Pose (full) + optional FaceDetector + FaceLandmarker.
  * Never throws from `load()` or `detect()`; falls back cleanly on offline/WebGL failure.
  */
 export class SubjectDetector {
@@ -623,16 +1123,25 @@ export class SubjectDetector {
     /** @type {string | null} */
     this.error = null;
     this.poseLandmarker = null;
+    this.faceDetector = null;
     this.faceLandmarker = null;
     this.lastFaceBoxNorm = null;
     this.loadPromise = null;
     this.lastTimestampMs = -1;
+    this._prevPrimaryCenter = null;
     this._generation = 0;
   }
 
+  /** Reset primary subject tracking state (call on camera flip / source switch). */
+  resetTracking() {
+    this._prevPrimaryCenter = null;
+    this.lastFaceBoxNorm = null;
+  }
+
   /**
-   * Dynamically load `@mediapipe/tasks-vision`, resolve WASM, and initialize Pose/Face landmarkers.
-   * Tries configured `delegate` first (`GPU`), retries `CPU` on failure, never throws.
+   * Dynamically load `@mediapipe/tasks-vision`, resolve WASM, and initialize PoseLandmarker
+   * plus optional FaceDetector and FaceLandmarker. Tries configured `delegate` first (`GPU`),
+   * retries `CPU` on failure, never throws.
    * @returns {Promise<boolean>}
    */
   async load() {
@@ -645,11 +1154,12 @@ export class SubjectDetector {
 
     this.loadPromise = (async () => {
       let createdPose = null;
+      let createdFaceDet = null;
       let createdFace = null;
 
       try {
         const vision = await import('@mediapipe/tasks-vision');
-        const { FilesetResolver, PoseLandmarker, FaceLandmarker } = vision;
+        const { FilesetResolver, PoseLandmarker, FaceLandmarker, FaceDetector } = vision;
         const fileset = await FilesetResolver.forVisionTasks(this.subjectsConfig.wasmBaseUrl);
 
         const initWithDelegate = async (delegate) => {
@@ -662,48 +1172,69 @@ export class SubjectDetector {
             minPosePresenceConfidence: s.minPosePresenceConfidence,
             minTrackingConfidence: s.minTrackingConfidence,
           });
-          let face = null;
-          try {
-            face = await FaceLandmarker.createFromOptions(fileset, {
-              baseOptions: { modelAssetPath: s.faceModelUrl, delegate },
-              runningMode: 'VIDEO',
-              numFaces: s.numFaces,
-              minFaceDetectionConfidence: s.minFaceDetectionConfidence,
-              minFacePresenceConfidence: s.minFacePresenceConfidence,
-              minTrackingConfidence: s.minTrackingConfidence,
-              outputFaceBlendshapes: true,
-            });
-          } catch (faceErr) {
-            pose.close?.();
-            throw faceErr;
+
+          let faceDet = null;
+          if (FaceDetector && s.faceDetectorModelUrl) {
+            try {
+              faceDet = await FaceDetector.createFromOptions(fileset, {
+                baseOptions: { modelAssetPath: s.faceDetectorModelUrl, delegate },
+                runningMode: 'VIDEO',
+                minDetectionConfidence: s.minFaceDetectorConfidence,
+                minSuppressionThreshold: s.faceDetectorSuppressionThreshold,
+              });
+            } catch {
+              faceDet = null;
+            }
           }
-          return { pose, face };
+
+          let face = null;
+          if (FaceLandmarker && s.faceModelUrl) {
+            try {
+              face = await FaceLandmarker.createFromOptions(fileset, {
+                baseOptions: { modelAssetPath: s.faceModelUrl, delegate },
+                runningMode: 'VIDEO',
+                numFaces: s.numFaces,
+                minFaceDetectionConfidence: s.minFaceDetectionConfidence,
+                minFacePresenceConfidence: s.minFacePresenceConfidence,
+                minTrackingConfidence: s.minTrackingConfidence,
+                outputFaceBlendshapes: true,
+              });
+            } catch {
+              face = null;
+            }
+          }
+          return { pose, faceDet, face };
         };
 
         const preferredDelegate = this.subjectsConfig.delegate || 'GPU';
         try {
           const result = await initWithDelegate(preferredDelegate);
           createdPose = result.pose;
+          createdFaceDet = result.faceDet;
           createdFace = result.face;
         } catch (primaryErr) {
           if (preferredDelegate === 'CPU') throw primaryErr;
           const fallbackResult = await initWithDelegate('CPU');
           createdPose = fallbackResult.pose;
+          createdFaceDet = fallbackResult.faceDet;
           createdFace = fallbackResult.face;
         }
 
         if (myGen !== this._generation) {
           createdPose?.close?.();
+          createdFaceDet?.close?.();
           createdFace?.close?.();
           return false;
         }
 
         this.poseLandmarker = createdPose;
+        this.faceDetector = createdFaceDet;
         this.faceLandmarker = createdFace;
         this.status = 'ready';
         return true;
       } catch (err) {
         createdPose?.close?.();
+        createdFaceDet?.close?.();
         createdFace?.close?.();
         if (myGen === this._generation) {
           this.error = err instanceof Error ? err.message : String(err);
@@ -721,17 +1252,21 @@ export class SubjectDetector {
   }
 
   /**
-   * Run 2D pose + face detection and return both Schema 14.3 `subjects` and `faceBoxNorm`
-   * separately so `PerceptionData.subjects` stays free of non-schema properties.
+   * Run 2D pose + face detection, fuse detections, and return Schema 14.3 `subjects`,
+   * `faceBoxNorm`, and `diagnostics` separately.
    *
    * @param {any} imageSource Video/Canvas/ImageBitmap frame source matching cropped/zoomed view
    * @param {number} timestampMs
-   * @returns {{ subjects: ReturnType<typeof createEmptySubjects>, faceBoxNorm: { x: number, y: number, w: number, h: number } | null }}
+   * @returns {{ subjects: ReturnType<typeof createEmptySubjects>, faceBoxNorm: { x: number, y: number, w: number, h: number } | null, diagnostics: Record<string, number> }}
    */
   detectWithFaceBox(imageSource, timestampMs) {
     if (this.status !== 'ready' || !imageSource || !this.poseLandmarker) {
       this.lastFaceBoxNorm = null;
-      return { subjects: createEmptySubjects(), faceBoxNorm: null };
+      return {
+        subjects: createEmptySubjects(),
+        faceBoxNorm: null,
+        diagnostics: { rawPersonCount: 0, rawPoseCount: 0, rawFaceCount: 0, unmatchedFaceCount: 0 },
+      };
     }
 
     try {
@@ -741,58 +1276,68 @@ export class SubjectDetector {
           : this.lastTimestampMs + 1;
       this.lastTimestampMs = safeTs;
 
+      const sourceWidth = imageSource.width || imageSource.videoWidth || 0;
+      const sourceHeight = imageSource.height || imageSource.videoHeight || 0;
+      const aspectRatio = sourceWidth > 0 && sourceHeight > 0 ? sourceWidth / sourceHeight : 1;
+
       const poseResult = this.poseLandmarker.detectForVideo(imageSource, safeTs);
-      const faceResult = this.faceLandmarker ? this.faceLandmarker.detectForVideo(imageSource, safeTs) : null;
-
       const poseList = Array.isArray(poseResult?.landmarks) ? poseResult.landmarks : [];
-      const faceList = Array.isArray(faceResult?.faceLandmarks) ? faceResult.faceLandmarks : [];
-      const blendList = Array.isArray(faceResult?.faceBlendshapes) ? faceResult.faceBlendshapes : [];
 
-      const personCount = Math.max(poseList.length, faceList.length);
-      if (personCount === 0) {
+      const faceDetResult = this.faceDetector
+        ? this.faceDetector.detectForVideo(imageSource, safeTs)
+        : null;
+      const faceDetections = Array.isArray(faceDetResult?.detections) ? faceDetResult.detections : [];
+
+      // Skip expensive FaceLandmarker when FaceDetector is active and no face is large enough.
+      let shouldRunFaceMesh = Boolean(this.faceLandmarker);
+      if (shouldRunFaceMesh && this.faceDetector) {
+        const hasLargeDetectorFace = faceDetections.some((d) => {
+          const norm = normalizeDetectorFaceBox(d, sourceWidth, sourceHeight);
+          return norm && norm.box.h >= this.subjectsConfig.minFaceMeshHeight;
+        });
+        const hasLargePoseFace = poseList.some((p) => {
+          const box = computeFaceBox(p, this.subjectsConfig);
+          return box && box.h >= this.subjectsConfig.minFaceMeshHeight;
+        });
+        shouldRunFaceMesh = hasLargeDetectorFace || hasLargePoseFace;
+      }
+
+      const faceResult = shouldRunFaceMesh
+        ? this.faceLandmarker.detectForVideo(imageSource, safeTs)
+        : null;
+      const faceMeshList = Array.isArray(faceResult?.faceLandmarks) ? faceResult.faceLandmarks : [];
+      const faceBlendList = Array.isArray(faceResult?.faceBlendshapes) ? faceResult.faceBlendshapes : [];
+
+      const fused = fusePersonDetections({
+        poseList,
+        faceMeshList,
+        faceBlendList,
+        faceDetections,
+        sourceWidth,
+        sourceHeight,
+        prevPrimaryCenter: this._prevPrimaryCenter,
+        subjectsConfig: this.subjectsConfig,
+      });
+
+      this._prevPrimaryCenter = fused.primaryCenter;
+
+      if (fused.rawPersonCount === 0) {
         this.lastFaceBoxNorm = null;
-        return { subjects: createEmptySubjects(), faceBoxNorm: null };
+        return {
+          subjects: createEmptySubjects(),
+          faceBoxNorm: null,
+          diagnostics: {
+            rawPersonCount: 0,
+            rawPoseCount: 0,
+            rawFaceCount: 0,
+            unmatchedFaceCount: 0,
+          },
+        };
       }
 
-      // Select largest detected pose as primary subject.
-      let bestMap = {};
-      let bestBox = null;
-      let bestArea = -1;
-      for (const pose of poseList) {
-        const map = normalizeLandmarksMap(pose);
-        const box = computePrimaryBox(map, this.subjectsConfig.minJointVisibility);
-        const area = box ? box.w * box.h : 0;
-        if (area > bestArea) {
-          bestArea = area;
-          bestMap = map;
-          bestBox = box;
-        }
-      }
-
-      // Select face closest to primary pose nose (or first detected face).
-      let primaryFace = null;
-      let primaryBlend = null;
-      if (faceList.length > 0) {
-        let bestFaceIdx = 0;
-        if (bestMap.nose && faceList.length > 1) {
-          let bestDist = Infinity;
-          for (let i = 0; i < faceList.length; i += 1) {
-            const box = computeFaceBox(faceList[i], this.subjectsConfig);
-            if (!box) continue;
-            const d = Math.hypot(box.x + box.w / 2 - bestMap.nose.x, box.y + box.h / 2 - bestMap.nose.y);
-            if (d < bestDist) {
-              bestDist = d;
-              bestFaceIdx = i;
-            }
-          }
-        }
-        primaryFace = faceList[bestFaceIdx];
-        primaryBlend = blendList[bestFaceIdx] ?? null;
-      }
-
-      const faceBoxNorm =
-        computeFaceBox(primaryFace, this.subjectsConfig) ||
-        computeFaceBox(bestMap, this.subjectsConfig);
+      const bestMap = fused.primaryMap;
+      const bestBox = fused.primaryBoxNorm;
+      const faceBoxNorm = fused.faceBoxNorm;
       const clippedJoints = detectClippedJoints({
         landmarks2D: bestMap,
         subjectsConfig: this.subjectsConfig,
@@ -801,39 +1346,55 @@ export class SubjectDetector {
         boxNorm: bestBox,
         faceBoxNorm,
         clippedJoints,
+        landmarks2D: bestMap,
         subjectsConfig: this.subjectsConfig,
       });
       const postureBase = inferPostureBase({
         landmarks2D: bestMap,
+        frameScale,
+        aspectRatio,
         subjectsConfig: this.subjectsConfig,
       });
       const faceIssues = detectObjectiveFaceIssues({
-        faceLandmarks: primaryFace,
-        faceBlendshapes: primaryBlend,
-        poseLandmarks2D: bestMap,
+        faceLandmarks: fused.primaryFace?.mesh ?? null,
+        faceBlendshapes: fused.primaryFace?.blend ?? null,
+        poseLandmarks2D: Object.keys(bestMap).length > 0 ? bestMap : null,
         subjectsConfig: this.subjectsConfig,
       });
-      const avgVisibility = computeAvgVisibility(bestMap);
+      const avgVisibility =
+        Object.keys(bestMap).length > 0
+          ? computeScaleAwareVisibility(bestMap, frameScale)
+          : fused.primaryFace?.score ?? 0;
 
       this.lastFaceBoxNorm = faceBoxNorm;
       return {
         subjects: {
-          personCount,
+          personCount: fused.rawPersonCount,
           primaryBoxNorm: bestBox,
           frameScale,
           postureBase,
           clippedJoints,
           faceIssues,
-          avgVisibility,
+          avgVisibility: clamp(avgVisibility, 0, 1),
           landmarks2D: bestMap,
         },
         faceBoxNorm,
+        diagnostics: {
+          rawPersonCount: fused.rawPersonCount,
+          rawPoseCount: fused.rawPoseCount,
+          rawFaceCount: fused.rawFaceCount,
+          unmatchedFaceCount: fused.unmatchedFaceCount,
+        },
       };
     } catch (err) {
       this.error = err instanceof Error ? err.message : String(err);
       this.status = 'fallback';
       this.lastFaceBoxNorm = null;
-      return { subjects: createEmptySubjects(), faceBoxNorm: null };
+      return {
+        subjects: createEmptySubjects(),
+        faceBoxNorm: null,
+        diagnostics: { rawPersonCount: 0, rawPoseCount: 0, rawFaceCount: 0, unmatchedFaceCount: 0 },
+      };
     }
   }
 
@@ -860,19 +1421,16 @@ export class SubjectDetector {
   /** Release MediaPipe landmarker resources cleanly. */
   close() {
     this._generation += 1;
-    try {
-      this.poseLandmarker?.close?.();
-    } catch {
-      // ignore close errors during teardown
+    for (const key of ['poseLandmarker', 'faceDetector', 'faceLandmarker']) {
+      try {
+        this[key]?.close?.();
+      } catch {
+        // ignore close errors during teardown
+      }
+      this[key] = null;
     }
-    try {
-      this.faceLandmarker?.close?.();
-    } catch {
-      // ignore close errors during teardown
-    }
-    this.poseLandmarker = null;
-    this.faceLandmarker = null;
     this.lastFaceBoxNorm = null;
+    this._prevPrimaryCenter = null;
     this.loadPromise = null;
     this.lastTimestampMs = -1;
     this.status = 'idle';

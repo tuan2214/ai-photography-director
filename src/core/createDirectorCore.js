@@ -14,6 +14,7 @@ import { SubjectDetector } from '../layer2/subjects.js';
 import { PerceptionPipeline } from '../layer2/perceptionPipeline.js';
 import { EvaluationEngine } from '../layer3/evaluationEngine.js';
 import { PoseGuidanceEngine } from '../layer4/poseGuidance.js';
+import { computePoseMetrics } from '../layer4/poseMetrics.js';
 import { generalMode } from '../layer4/modes/general.js';
 import { portraitMode } from '../layer4/modes/portrait.js';
 import { landscapeMode } from '../layer4/modes/landscape.js';
@@ -111,6 +112,7 @@ export function createDirectorCore({
   let lastPerception = null;
   let lastEvaluation = null;
   let lastPoseFeedback = null;
+  let lastPoseMetrics = null;
   let lastMetrics = { renderFps: 0, lastAnalysisMs: 0, analysisHz: 0, analysisCount: 0 };
   let lastImuPermission = null;
 
@@ -132,6 +134,7 @@ export function createDirectorCore({
       perception: lastPerception,
       evaluation: lastEvaluation,
       poseFeedback: lastPoseFeedback,
+      poseMetrics: lastPoseMetrics,
       metrics: lastMetrics,
       state: {
         initialized,
@@ -145,6 +148,7 @@ export function createDirectorCore({
         imuPermission: lastImuPermission,
         subjectDetectorStatus: subjectDetector ? subjectDetector.getStatus() : 'idle',
         subjectDetectorError: subjectDetector ? subjectDetector.getError() : null,
+        subjectDiagnostics: perceptionPipeline ? perceptionPipeline.getLastDiagnostics() : null,
       },
     };
   }
@@ -169,6 +173,7 @@ export function createDirectorCore({
 
   function resetAllBuffers() {
     imu?.reset();
+    subjectDetector?.resetTracking?.();
     perceptionPipeline?.reset();
     evaluationEngine?.reset();
     poseGuidance?.reset();
@@ -177,6 +182,7 @@ export function createDirectorCore({
     lastPerception = null;
     lastEvaluation = null;
     lastPoseFeedback = null;
+    lastPoseMetrics = null;
   }
 
   function syncCameraResetSeq() {
@@ -207,8 +213,12 @@ export function createDirectorCore({
       return null;
     }
 
-    const w = Math.max(1, Math.round(cameraState.analysisSize?.width || config.camera.analysisWidth));
-    const h = Math.max(1, Math.round(cameraState.analysisSize?.height || config.camera.analysisHeight));
+    const rawW = Math.max(1, Math.round(cameraState.analysisSize?.width || config.camera.analysisWidth));
+    const rawH = Math.max(1, Math.round(cameraState.analysisSize?.height || config.camera.analysisHeight));
+    const maxDim = config.camera.subjectMaxDim;
+    const scale = Math.min(1, maxDim / Math.max(rawW, rawH));
+    const w = Math.max(1, Math.round(rawW * scale));
+    const h = Math.max(1, Math.round(rawH * scale));
 
     if (!subjectCanvas) {
       subjectCanvas = document.createElement('canvas');
@@ -281,11 +291,26 @@ export function createDirectorCore({
       cameraMode: cameraPoseMode,
     });
 
+    const aw = frameMeta.analysisSize?.width;
+    const ah = frameMeta.analysisSize?.height;
+    const ar = Number.isFinite(aw) && Number.isFinite(ah) && aw > 0 && ah > 0 ? aw / ah : 1;
+    const hasLandmarks =
+      perception.subjects.personCount > 0 &&
+      Object.keys(perception.subjects.landmarks2D || {}).length > 0;
+    const poseMetrics = hasLandmarks
+      ? computePoseMetrics(perception.subjects.landmarks2D, {
+          aspectRatio: ar,
+          minJointVisibility: config.subjects.minJointVisibility,
+          poseConfig: config.pose,
+        })
+      : null;
+
     lastIsPoseLocked = poseFeedback.isPoseLocked;
     lastFrameMeta = frameMeta;
     lastPerception = perception;
     lastEvaluation = evaluation;
     lastPoseFeedback = poseFeedback;
+    lastPoseMetrics = poseMetrics;
     lastMetrics = frameLoop ? frameLoop.getMetrics() : lastMetrics;
 
     emitUpdate();
@@ -538,6 +563,7 @@ export function createDirectorCore({
       perception: lastPerception,
       evaluation: lastEvaluation,
       poseFeedback: lastPoseFeedback,
+      poseMetrics: lastPoseMetrics,
       metrics,
     };
   }
