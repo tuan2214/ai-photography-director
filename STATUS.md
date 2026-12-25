@@ -9,8 +9,8 @@ Cập nhật lần cuối: `2026-12-25`
 | Việc 3 | Màn hình đầu có nút "Bắt đầu", xin quyền camera & cảm biến | **Đã xong** | Chờ kiểm tra trên Safari iPhone |
 | Việc 4 | Hiện camera sau lên thẻ `video`, thêm `canvas` trong suốt phía trên | **Đã xong** | Chờ kiểm tra trên laptop / iPhone |
 | Việc 5 | Xin độ phân giải cao nhất, hiện mức thực tế ở bảng gỡ lỗi | **Đã xong** | Chờ kiểm tra trên iPhone |
-| Việc 6 | Đọc cảm biến nghiêng (IMU), vẽ đường chân trời xanh khi thẳng | Chờ thực hiện | Bước tiếp theo |
-| Việc 7 | Vòng lặp khung hình: vẽ mỗi khung, phân tích nặng 5–10 lần/giây | Chưa bắt đầu | |
+| Việc 6 | Đọc cảm biến nghiêng (IMU), vẽ đường chân trời xanh khi thẳng | **Đã xong** | Chờ kiểm tra trên iPhone |
+| Việc 7 | Vòng lặp khung hình: vẽ mỗi khung, phân tích nặng 5–10 lần/giây | Chờ thực hiện | Bước tiếp theo |
 | Việc 8 | Tệp cấu hình, đổi tỉ lệ khung, zoom số dự phòng, lật cam sau/trước | Chưa bắt đầu | |
 | Việc 9 | PWA: manifest, service worker cache, báo "có bản mới" | Chưa bắt đầu | |
 | Việc 10 | Chụp & lưu ảnh (iPhone Share / Android ImageCapture), giữ độ phân giải gốc | Chưa bắt đầu | |
