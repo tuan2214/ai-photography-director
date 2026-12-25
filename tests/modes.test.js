@@ -5,6 +5,7 @@ import { generalMode } from '../src/layer4/modes/general.js';
 import { portraitMode } from '../src/layer4/modes/portrait.js';
 import { landscapeMode } from '../src/layer4/modes/landscape.js';
 import { foodMode } from '../src/layer4/modes/food.js';
+import { EvaluationEngine } from '../src/layer3/evaluationEngine.js';
 
 const config = JSON.parse(fs.readFileSync(new URL('../public/config.json', import.meta.url), 'utf8'));
 
@@ -73,7 +74,7 @@ test('generalMode checks horizon, exposure, framing, and returns backlight key',
   );
 });
 
-test('portraitMode evaluates headroom (~0.10), clipped joints, and objective face issues without smile scoring', () => {
+test('portraitMode evaluates headroom (~0.10), clipped joints, and objective face issues', () => {
   const ideal = basePerception({
     subjects: {
       personCount: 1,
@@ -145,6 +146,71 @@ test('landscapeMode evaluates horizon placement at 1/3, foreground contrast, and
     landscapeMode.guidanceFor('framing', { perception: lowSep, config, score: sepScore.framing }).key,
     'sky_ground_ratio'
   );
+});
+
+test('landscapeMode reaches READY_TO_SHOOT on IMU fallback (horizonYNorm: null) while still checking bands', () => {
+  const engine = new EvaluationEngine({ config });
+  const imuFallback = basePerception({
+    geometry: {
+      horizonDeg: 0,
+      horizonSource: 'imu',
+      horizonConfidence: 1.0,
+      isSteady: true,
+      horizonYNorm: null,
+      steadyDurationMs: 600,
+    },
+  });
+  const ready = engine.evaluate({
+    perception: imuFallback,
+    frameMeta: { timestampMs: 1000, cameraResetSeq: 0, imu: { pitchDeg: 0, shakeScore: 0.02 } },
+    modeSpec: landscapeMode,
+  });
+  assert.equal(ready.phase, 'READY_TO_SHOOT');
+  assert.equal(ready.frameReady, true);
+  assert.equal(ready.scores.total, 1);
+
+  const weakFg = basePerception({
+    geometry: { horizonDeg: 0, horizonSource: 'imu', horizonConfidence: 1.0, isSteady: true, horizonYNorm: null, steadyDurationMs: 600 },
+    lighting: {
+      bands: { topMeanLuma: 180, middleMeanLuma: 100, bottomMeanLuma: 95, bottomContrast: 2, centerMeanLuma: 100, centerShadowPct: 0 },
+    },
+  });
+  const fgRes = landscapeMode.evaluateFactors({ perception: weakFg, config, options: {} });
+  assert.ok(fgRes.framing < 0.2);
+  assert.equal(
+    landscapeMode.guidanceFor('framing', { perception: weakFg, config, score: fgRes.framing }).key,
+    'foreground'
+  );
+
+  const weakSep = basePerception({
+    geometry: { horizonDeg: 0, horizonSource: 'imu', horizonConfidence: 1.0, isSteady: true, horizonYNorm: null, steadyDurationMs: 600 },
+    lighting: {
+      bands: { topMeanLuma: 120, middleMeanLuma: 118, bottomMeanLuma: 95, bottomContrast: 30, centerMeanLuma: 110, centerShadowPct: 0 },
+    },
+  });
+  const sepRes = landscapeMode.evaluateFactors({ perception: weakSep, config, options: {} });
+  assert.ok(sepRes.framing < 0.3);
+  assert.equal(
+    landscapeMode.guidanceFor('framing', { perception: weakSep, config, score: sepRes.framing }).key,
+    'sky_ground_ratio'
+  );
+});
+
+test('all 4 modes apply config.lighting.backlightPenaltyScale identically', () => {
+  const expected = 1 - config.lighting.backlightPenaltyScale;
+  const severe = basePerception({ lighting: { backlitDiff: config.lighting.backlitDiffBad + 10 } });
+  for (const mode of [generalMode, portraitMode, landscapeMode, foodMode]) {
+    const res = mode.evaluateFactors({
+      perception: severe,
+      frameMeta: { imu: { pitchDeg: mode.id === 'food' ? 80 : 0 } },
+      config,
+      options: { acceptBacklight: false },
+    });
+    assert.ok(
+      Math.abs(res.lighting - expected) < 1e-6,
+      `${mode.id}: expected ${expected}, got ${res.lighting}`
+    );
+  }
 });
 
 test('foodMode uses Worker A1 pitchDeg convention (0 eye, +45 angled, +90 flat-lay) and flags center shadow', () => {

@@ -267,6 +267,7 @@ test('fallbackStatic activates for personCount=0, personCount>=2, and low avgVis
 });
 
 test('evaluateSegmentRule computes shoulder_yaw_deg correctly for front vs rotated torso', () => {
+  const opts = { aspectRatio: 1, nominalShoulderTorsoRatio: config.pose.nominalShoulderTorsoRatio };
   const front = evaluateSegmentRule(
     'shoulder_yaw_deg',
     {
@@ -276,7 +277,8 @@ test('evaluateSegmentRule computes shoulder_yaw_deg correctly for front vs rotat
       right_hip: { x: 0.4, y: 0.66, v: 0.95 },
     },
     [0, 15],
-    0.5
+    0.5,
+    opts
   );
   assert.equal(front.pass, true);
 
@@ -289,7 +291,125 @@ test('evaluateSegmentRule computes shoulder_yaw_deg correctly for front vs rotat
       right_hip: { x: 0.44, y: 0.66, v: 0.95 },
     },
     [25, 60],
-    0.5
+    0.5,
+    opts
   );
   assert.equal(turned45.pass, true);
+});
+
+test('evaluateSegmentRule and PoseGuidanceEngine compensate isotropically across aspect ratios', () => {
+  const nominal = config.pose.nominalShoulderTorsoRatio;
+  const trueYawDeg = 40;
+  const physTorsoH = 0.32;
+  const physShoulderW = physTorsoH * nominal * Math.cos((trueYawDeg * Math.PI) / 180);
+
+  const ratios = [
+    { id: '1:1', w: 720, h: 720 },
+    { id: '3:4', w: 720, h: 960 },
+    { id: '9:16', w: 540, h: 960 },
+    { id: '4:3', w: 960, h: 720 },
+    { id: '16:9', w: 960, h: 540 },
+  ];
+
+  for (const r of ratios) {
+    const ar = r.w / r.h;
+    const dxS = physShoulderW / ar;
+    const yawCheck = evaluateSegmentRule(
+      'shoulder_yaw_deg',
+      {
+        left_shoulder: { x: 0.5 + dxS / 2, y: 0.3, v: 0.95 },
+        right_shoulder: { x: 0.5 - dxS / 2, y: 0.3, v: 0.95 },
+        left_hip: { x: 0.5 + dxS / 4, y: 0.3 + physTorsoH, v: 0.95 },
+        right_hip: { x: 0.5 - dxS / 4, y: 0.3 + physTorsoH, v: 0.95 },
+      },
+      [25, 60],
+      0.5,
+      { aspectRatio: ar, nominalShoulderTorsoRatio: nominal }
+    );
+    assert.ok(
+      Math.abs(yawCheck.value - trueYawDeg) < 0.2,
+      `${r.id}: expected ~${trueYawDeg}°, got ${yawCheck.value}`
+    );
+    assert.equal(yawCheck.pass, true, `${r.id}: expected pass=true`);
+
+    // 45° elbow, head tilt, and torso lean remain invariant under aspect scaling
+    const dY = 0.1;
+    const dX = dY / ar;
+    const elbow = evaluateSegmentRule(
+      'left_elbow_angle',
+      {
+        left_shoulder: { x: 0.5, y: 0.2, v: 0.95 },
+        left_elbow: { x: 0.5, y: 0.4, v: 0.95 },
+        left_wrist: { x: 0.5 + dX, y: 0.4 - dY, v: 0.95 },
+      },
+      [40, 50],
+      0.5,
+      { aspectRatio: ar }
+    );
+    assert.ok(Math.abs(elbow.value - 45) < 0.2, `${r.id} elbow: got ${elbow.value}`);
+
+    const head = evaluateSegmentRule(
+      'head_tilt_deg',
+      {
+        left_eye: { x: 0.5 + dX, y: 0.2 + dY, v: 0.95 },
+        right_eye: { x: 0.5, y: 0.2, v: 0.95 },
+      },
+      [40, 50],
+      0.5,
+      { aspectRatio: ar }
+    );
+    assert.ok(Math.abs(head.value - 45) < 0.2, `${r.id} head: got ${head.value}`);
+
+    const lean = evaluateSegmentRule(
+      'torso_lean_deg',
+      {
+        left_shoulder: { x: 0.5 + dX + 0.05, y: 0.3, v: 0.95 },
+        right_shoulder: { x: 0.5 + dX - 0.05, y: 0.3, v: 0.95 },
+        left_hip: { x: 0.55, y: 0.3 + dY, v: 0.95 },
+        right_hip: { x: 0.45, y: 0.3 + dY, v: 0.95 },
+      },
+      [40, 50],
+      0.5,
+      { aspectRatio: ar }
+    );
+    assert.ok(Math.abs(lean.value - 45) < 0.2, `${r.id} lean: got ${lean.value}`);
+  }
+
+  // Missing nominalShoulderTorsoRatio fails fast instead of falling back to a hardcoded constant
+  assert.throws(() =>
+    evaluateSegmentRule(
+      'shoulder_yaw_deg',
+      makeLandmarks(),
+      [0, 60],
+      0.5,
+      { aspectRatio: 1 }
+    ),
+    TypeError
+  );
+
+  // Width-normalized level shoulders matching referenceShoulderWidthNorm yield scale === 1 across ratios
+  for (const r of [
+    { id: '1:1', w: 720, h: 720 },
+    { id: '3:4', w: 720, h: 960 },
+    { id: '9:16', w: 540, h: 960 },
+  ]) {
+    const engine = new PoseGuidanceEngine({ config, posesConfig: SAMPLE_POSES });
+    const half = config.pose.referenceShoulderWidthNorm / 2;
+    const fb = engine.update({
+      perception: makePerception({
+        subjects: {
+          landmarks2D: makeLandmarks({
+            left_shoulder: { x: 0.5 + half, y: 0.3, v: 0.95 },
+            right_shoulder: { x: 0.5 - half, y: 0.3, v: 0.95 },
+          }),
+        },
+      }),
+      frameMeta: makeFrameMeta({ analysisSize: { width: r.w, height: r.h } }),
+      enabled: true,
+    });
+    assert.ok(
+      Math.abs(fb.renderTransform.scale - 1) < 1e-6,
+      `${r.id}: expected scale === 1, got ${fb.renderTransform.scale}`
+    );
+  }
 });

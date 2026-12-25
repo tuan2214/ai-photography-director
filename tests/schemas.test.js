@@ -188,4 +188,16 @@ test('validatePoseConfig and validatePoseFeedbackState enforce Schemas 14.5a and
 test('validateConfig and validateVideoRules reject malformed payloads', () => {
   assert.equal(validateConfig({ camera: {} }).valid, false);
   assert.equal(validateVideoRules({ version: '1', rules: [{ id: 'x' }] }).valid, false);
+
+  const badBacklight = structuredClone(config);
+  badBacklight.lighting.backlightPenaltyScale = 1.5;
+  assert.equal(validateConfig(badBacklight).valid, false);
+
+  const badWeights = structuredClone(config);
+  badWeights.geometry.confidenceWeights = { consistency: 0, strength: 0, fitQuality: 0 };
+  assert.equal(validateConfig(badWeights).valid, false);
+
+  const badTorsoRatio = structuredClone(config);
+  badTorsoRatio.pose.nominalShoulderTorsoRatio = 0;
+  assert.equal(validateConfig(badTorsoRatio).valid, false);
 });

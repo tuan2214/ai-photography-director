@@ -39,6 +39,42 @@ test('estimateVisualHorizon detects flat and tilted horizons cleanly', () => {
   assert.ok(tiltEst.spanRatio >= config.geometry.visualMinSpanRatio);
 });
 
+test('estimateVisualHorizon recovers true tilt across landscape, square, portrait, and stretched buffers', () => {
+  const cases = [
+    { name: '16:9', w: 160, h: 90, tiltDeg: 10 },
+    { name: '4:3', w: 139, h: 104, tiltDeg: 10 },
+    { name: '1:1', w: 120, h: 120, tiltDeg: 10 },
+    { name: '3:4', w: 104, h: 138, tiltDeg: 10 },
+    { name: '9:16', w: 90, h: 160, tiltDeg: 10 },
+    { name: '9:16-20deg', w: 90, h: 160, tiltDeg: 20 },
+  ];
+  for (const c of cases) {
+    const slopePx = Math.tan((c.tiltDeg * Math.PI) / 180);
+    const img = makeHorizonImage(c.w, c.h, (x, w, h) => h * 0.4 + (x - w / 2) * slopePx);
+    const est = estimateVisualHorizon(img, config.geometry);
+    assert.ok(
+      Math.abs(est.horizonDeg - c.tiltDeg) < 1.5,
+      `${c.name}: expected ~${c.tiltDeg} deg, got ${est.horizonDeg}`
+    );
+    assert.ok(est.spanRatio >= config.geometry.visualMinSpanRatio, `${c.name}: low spanRatio`);
+  }
+
+  // Stretched 160x90 buffer representing a 9:16 portrait crop using explicit aspectPxOverride = 16/9
+  const trueTilt = 10;
+  const portraitAspectPx = 16 / 9;
+  const stretchedSlopeNorm = Math.tan((trueTilt * Math.PI) / 180) / portraitAspectPx;
+  const stretched = makeHorizonImage(
+    160,
+    90,
+    (x, w, h) => h * 0.4 + ((x + 0.5) / w - 0.5) * stretchedSlopeNorm * h
+  );
+  const corrected = estimateVisualHorizon(stretched, config.geometry, portraitAspectPx);
+  assert.ok(
+    Math.abs(corrected.horizonDeg - trueTilt) < 1.5,
+    `stretched 9:16 override: expected ~${trueTilt} deg, got ${corrected.horizonDeg}`
+  );
+});
+
 test('estimateVisualHorizon rejects cluttered vertical stripes and selectHorizon falls back to IMU', () => {
   const w = 160;
   const h = 90;

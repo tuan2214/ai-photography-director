@@ -7,6 +7,7 @@ import {
   RIGHT_EYE_INDICES,
   normalizeLandmarksMap,
   computePrimaryBox,
+  computeFaceBox,
   computeAvgVisibility,
   inferFrameScale,
   inferPostureBase,
@@ -216,4 +217,49 @@ test('SubjectDetector falls back gracefully offline / in Node without throwing',
   assert.deepEqual(empty.clippedJoints, []);
   detector.close();
   assert.equal(detector.getStatus(), 'idle');
+});
+
+test('computeFaceBox handles 468-pt mesh, pose fallback arrays/maps with config ratios, and invalid inputs', () => {
+  assert.equal(computeFaceBox(null, config.subjects), null);
+  assert.equal(computeFaceBox([], config.subjects), null);
+  assert.equal(computeFaceBox({}, config.subjects), null);
+
+  // Full 468-point face mesh requires no padding config
+  const mesh = Array.from({ length: 468 }, (_, i) =>
+    i % 2 === 0 ? { x: 0.4, y: 0.2 } : { x: 0.6, y: 0.5 }
+  );
+  const meshBox = computeFaceBox(mesh);
+  assert.ok(Math.abs(meshBox.x - 0.4) < 1e-6);
+  assert.ok(Math.abs(meshBox.y - 0.2) < 1e-6);
+  assert.ok(Math.abs(meshBox.w - 0.2) < 1e-6);
+  assert.ok(Math.abs(meshBox.h - 0.3) < 1e-6);
+
+  // Pose array fallback (<= 33 points) uses subjectsConfig ratios and throws without subjectsConfig
+  const poseArr = makePoseArray({
+    nose: { x: 0.5, y: 0.2, visibility: 0.9 },
+    left_ear: { x: 0.6, y: 0.2, visibility: 0.9 },
+    right_ear: { x: 0.4, y: 0.2, visibility: 0.9 },
+  });
+  for (let i = 0; i < 11; i += 1) {
+    if (!['nose', 'left_ear', 'right_ear'].includes(POSE_LANDMARK_NAMES[i])) {
+      poseArr[i] = { x: 0.5, y: 0.2, visibility: 0.9 };
+    }
+  }
+  assert.throws(() => computeFaceBox(poseArr), TypeError);
+  const poseBox = computeFaceBox(poseArr, config.subjects);
+  const spanW = 0.2;
+  const spanH = spanW * config.subjects.faceBoxFallbackHeightRatio;
+  assert.ok(Math.abs(poseBox.w - spanW * (1 + 2 * config.subjects.faceBoxFallbackPadXRatio)) < 1e-6);
+  assert.ok(Math.abs(poseBox.h - 2 * spanH * config.subjects.faceBoxFallbackPadYRatio) < 1e-6);
+
+  // Pose map object fallback matches pose array fallback
+  const poseMap = {
+    nose: { x: 0.5, y: 0.2, v: 0.9 },
+    left_ear: { x: 0.6, y: 0.2, v: 0.9 },
+    right_ear: { x: 0.4, y: 0.2, v: 0.9 },
+  };
+  assert.throws(() => computeFaceBox(poseMap), TypeError);
+  const mapBox = computeFaceBox(poseMap, config.subjects);
+  assert.ok(Math.abs(mapBox.w - poseBox.w) < 1e-6);
+  assert.ok(Math.abs(mapBox.h - poseBox.h) < 1e-6);
 });

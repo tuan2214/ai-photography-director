@@ -8,6 +8,8 @@ import { EvaluationEngine } from '../src/layer3/evaluationEngine.js';
 import { validateEvaluationState } from '../src/contracts/schemas.js';
 import { portraitMode } from '../src/layer4/modes/portrait.js';
 import { generalMode } from '../src/layer4/modes/general.js';
+import { landscapeMode } from '../src/layer4/modes/landscape.js';
+import { foodMode } from '../src/layer4/modes/food.js';
 
 const config = JSON.parse(fs.readFileSync(new URL('../public/config.json', import.meta.url), 'utf8'));
 
@@ -79,7 +81,10 @@ test('computeScores respects config weights, acceptBacklight, and pluggable scor
     config,
     options: { acceptBacklight: true },
   });
-  assert.ok(penalized.lighting < 0.2);
+  assert.ok(
+    penalized.lighting < 0.5 && penalized.lighting >= 1 - config.lighting.backlightPenaltyScale - 1e-6,
+    `expected penalized lighting in [${1 - config.lighting.backlightPenaltyScale}, 0.5), got ${penalized.lighting}`
+  );
   assert.equal(accepted.lighting, 1);
 
   const customEngine = new EvaluationEngine({
@@ -272,4 +277,60 @@ test('EvaluationEngine returns valid Schema 14.4 with suppressed text in pose ph
   assert.equal(evalState.phase, 'POSE_GUIDANCE');
   assert.equal(evalState.activeGuidance, null);
   assert.equal(evalState.frameReady, true);
+});
+
+test('isFaceBlownOut strictly outranks severe backlight in all 4 modes and EvaluationEngine resets guidance on mode switch', () => {
+  const expectedBacklit = 1 - config.lighting.backlightPenaltyScale;
+  for (const mode of [generalMode, portraitMode, landscapeMode, foodMode]) {
+    const severeBacklight = makePerception({ lighting: { backlitDiff: 80, isFaceBlownOut: false } });
+    const blownFace = makePerception({ lighting: { backlitDiff: 80, isFaceBlownOut: true } });
+    const fm = makeFrameMeta({ imu: { pitchDeg: mode.id === 'food' ? 80 : 0 } });
+    const bl = computeScores({ perception: severeBacklight, frameMeta: fm, modeSpec: mode, config });
+    const bf = computeScores({ perception: blownFace, frameMeta: fm, modeSpec: mode, config });
+    assert.ok(
+      Math.abs(bl.lighting - expectedBacklit) < 1e-6,
+      `${mode.id}: expected ${expectedBacklit}, got ${bl.lighting}`
+    );
+    assert.equal(bf.lighting, 0, `${mode.id}: expected blown face lighting = 0`);
+    assert.ok(bf.lighting < bl.lighting);
+  }
+
+  // Minor 7: switching landscape (sky_ground_ratio) -> food within 200ms clears held guidance
+  const engine = new EvaluationEngine({ config });
+  const lowSep = makePerception({
+    timestampMs: 1000,
+    geometry: { horizonYNorm: 0.3333, horizonSource: 'ai_segmentation' },
+    lighting: {
+      bands: {
+        topMeanLuma: 120,
+        middleMeanLuma: 118,
+        bottomMeanLuma: 95,
+        bottomContrast: 30,
+        centerMeanLuma: 110,
+        centerShadowPct: 0,
+      },
+    },
+  });
+  const e1 = engine.evaluate({
+    perception: lowSep,
+    frameMeta: makeFrameMeta({ timestampMs: 1000 }),
+    modeSpec: landscapeMode,
+  });
+  assert.equal(e1.activeGuidance?.key, 'sky_ground_ratio');
+
+  const e2 = engine.evaluate({
+    perception: { ...lowSep, timestampMs: 1200 },
+    frameMeta: makeFrameMeta({ timestampMs: 1200, imu: { pitchDeg: 85 } }),
+    modeSpec: foodMode,
+  });
+  assert.equal(e2.activeGuidance, null);
+  assert.equal(e2.phase, 'ADJUST_FRAME');
+  assert.equal(e2.frameReady, true);
+
+  const e3 = engine.evaluate({
+    perception: { ...lowSep, timestampMs: 1400 },
+    frameMeta: makeFrameMeta({ timestampMs: 1400, imu: { pitchDeg: 85 } }),
+    modeSpec: foodMode,
+  });
+  assert.equal(e3.phase, 'READY_TO_SHOOT');
 });
