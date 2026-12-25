@@ -1,15 +1,6 @@
-// Việc 6: Đọc cảm biến nghiêng (IMU), in số lên bảng gỡ lỗi, vẽ đường chân trời trên canvas, xanh khi thẳng.
+// Việc 8: Tệp cấu hình config.json, nút chuyển tỉ lệ khung (4:3 / 16:9 / 1:1),
+// zoom số có dự phòng, và nút lật camera sau/trước (tự lật gương, tăng cameraResetSeq & xóa đệm).
 import './style.css';
-
-const IDEAL_WIDTH = 4096;
-const IDEAL_HEIGHT = 2160;
-// Ngưỡng tạm cho Việc 6 (sẽ chuyển sang config.json ở Việc 8)
-const LEVEL_ENTER_DEG = 1.2; // Khóa xanh khi nghiêng <= 1.2°
-const LEVEL_EXIT_DEG = 2.2;  // Mở khóa khi nghiêng > 2.2° (hysteresis tránh nhấp nháy)
-const LEVEL_FADE_START_DEG = 14; // Bắt đầu mờ dần khi nghiêng xa
-const LEVEL_HIDE_DEG = 22;       // Ẩn hẳn khi nghiêng quá 22° để đỡ rối mắt
-const IMU_SMOOTHING = 0.14;      // Lọc mượt êm hơn, giảm giật tay
-const ANALYSIS_INTERVAL_MS = 200; // Phân tích nặng ~5 lần/giây (mát máy, tiết kiệm pin)
 
 const app = document.querySelector('#app');
 app.innerHTML = `
@@ -20,9 +11,20 @@ app.innerHTML = `
   </main>
 
   <section id="camera-stage" class="camera-stage" hidden>
-    <video id="camera-video" class="camera-video" autoplay playsinline muted></video>
-    <canvas id="overlay-canvas" class="overlay-canvas"></canvas>
+    <div id="viewport-frame" class="viewport-frame">
+      <video id="camera-video" class="camera-video" autoplay playsinline muted></video>
+      <canvas id="overlay-canvas" class="overlay-canvas"></canvas>
+    </div>
+
     <aside id="debug-panel" class="debug-panel" aria-live="polite">Đang đọc thông số...</aside>
+
+    <div class="controls-bar">
+      <div id="ratio-group" class="ratio-group" role="group" aria-label="Tỉ lệ khung hình"></div>
+      <div class="action-group">
+        <button id="zoom-btn" class="control-btn" type="button">1×</button>
+        <button id="flip-btn" class="control-btn" type="button">Lật cam</button>
+      </div>
+    </div>
   </section>
 `;
 
@@ -30,17 +32,31 @@ const startScreen = document.querySelector('#start-screen');
 const startBtn = document.querySelector('#start-btn');
 const statusEl = document.querySelector('#status');
 const cameraStage = document.querySelector('#camera-stage');
+const viewportFrame = document.querySelector('#viewport-frame');
 const videoEl = document.querySelector('#camera-video');
 const canvasEl = document.querySelector('#overlay-canvas');
 const ctx = canvasEl.getContext('2d');
 const debugPanel = document.querySelector('#debug-panel');
+const ratioGroup = document.querySelector('#ratio-group');
+const zoomBtn = document.querySelector('#zoom-btn');
+const flipBtn = document.querySelector('#flip-btn');
 
+let config = null;
+let activeStream = null;
 let activeTrack = null;
+let facingMode = 'environment';
+let mirrorX = false;
+let cameraResetSeq = 0;
+let activeRatioId = '4:3';
+let zoomIndex = 0;
+let zoomMode = 'css';
+
 let hasImu = false;
 let smoothRoll = 0;
 let smoothPitch = 0;
 let isLevelLocked = false;
 let imuListening = false;
+
 let rafId = null;
 let renderFrameCount = 0;
 let lastFpsTime = 0;
@@ -53,18 +69,96 @@ function setStatus(lines) {
   statusEl.innerHTML = lines.map((line) => `<p>${line}</p>`).join('');
 }
 
+async function loadConfig() {
+  const res = await fetch('/config.json');
+  if (!res.ok) throw new Error(`Không tải được config.json (${res.status})`);
+  config = await res.json();
+  facingMode = config.camera.defaultFacingMode;
+  activeRatioId = config.defaultAspectRatioId;
+  renderRatioButtons();
+  updateZoomButton();
+}
+
+function renderRatioButtons() {
+  ratioGroup.innerHTML = '';
+  for (const item of config.aspectRatios) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `control-btn ratio-btn${item.id === activeRatioId ? ' is-active' : ''}`;
+    btn.textContent = item.label;
+    btn.addEventListener('click', () => {
+      activeRatioId = item.id;
+      applyViewportRatio();
+      renderRatioButtons();
+      updateDebugPanel();
+    });
+    ratioGroup.appendChild(btn);
+  }
+}
+
+function applyViewportRatio() {
+  const item = config.aspectRatios.find((r) => r.id === activeRatioId) || config.aspectRatios[0];
+  const stageRect = cameraStage.getBoundingClientRect();
+  if (!stageRect.width || !stageRect.height) return;
+
+  // Khi màn hình dọc, tỉ lệ 4:3 nghĩa là rộng:cao = 3:4 (item.ratio)
+  const targetRatio = stageRect.height >= stageRect.width ? item.ratio : 1 / item.ratio;
+  let frameW = stageRect.width;
+  let frameH = frameW / targetRatio;
+  if (frameH > stageRect.height) {
+    frameH = stageRect.height;
+    frameW = frameH * targetRatio;
+  }
+
+  viewportFrame.style.width = `${Math.round(frameW)}px`;
+  viewportFrame.style.height = `${Math.round(frameH)}px`;
+  resizeOverlayCanvas();
+}
+
+function updateZoomButton() {
+  const level = config.camera.zoomLevels[zoomIndex] || 1;
+  zoomBtn.textContent = `${level}×`;
+}
+
+async function applyZoom() {
+  const level = config.camera.zoomLevels[zoomIndex] || 1;
+  const caps = activeTrack?.getCapabilities ? activeTrack.getCapabilities() : null;
+
+  if (caps?.zoom && typeof activeTrack.applyConstraints === 'function') {
+    const clamped = Math.min(Math.max(level, caps.zoom.min), caps.zoom.max);
+    try {
+      await activeTrack.applyConstraints({ advanced: [{ zoom: clamped }] });
+      zoomMode = 'native';
+      applyVideoTransform(1);
+      updateDebugPanel();
+      return;
+    } catch {
+      // Dự phòng sang zoom số bằng CSS transform
+    }
+  }
+
+  zoomMode = 'css';
+  applyVideoTransform(level);
+  updateDebugPanel();
+}
+
+function applyVideoTransform(cssScale) {
+  const sx = mirrorX ? -cssScale : cssScale;
+  videoEl.style.transform = `scale(${sx}, ${cssScale})`;
+}
+
 function resizeOverlayCanvas() {
-  const rect = cameraStage.getBoundingClientRect();
+  const rect = viewportFrame.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
   canvasEl.width = Math.round(rect.width * dpr);
   canvasEl.height = Math.round(rect.height * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  drawHorizon();
 }
 
 function updateDebugPanel() {
   const settings = activeTrack?.getSettings ? activeTrack.getSettings() : {};
   const caps = activeTrack?.getCapabilities ? activeTrack.getCapabilities() : null;
+  const zoomLevel = config?.camera.zoomLevels[zoomIndex] || 1;
 
   const trackRes =
     settings.width && settings.height ? `${settings.width} × ${settings.height}` : '—';
@@ -78,34 +172,37 @@ function updateDebugPanel() {
 
   const imuLine = hasImu
     ? `IMU Roll: <strong>${smoothRoll.toFixed(1)}°</strong> ${isLevelLocked ? '(Đạt góc ✓)' : '(Chỉnh nghiêng)'} | Pitch: ${smoothPitch.toFixed(1)}°`
-    : 'IMU: chưa có dữ liệu (thử trên điện thoại)';
+    : 'IMU: chưa có dữ liệu';
+
+  const hz = config ? Math.round(1000 / config.loop.analysisIntervalMs) : 5;
 
   debugPanel.innerHTML = [
-    `<div>Yêu cầu: ${IDEAL_WIDTH} × ${IDEAL_HEIGHT} (ideal)</div>`,
-    `<div>Track thực tế: <strong>${trackRes}</strong> (${fps})</div>`,
-    `<div>Video element: ${videoRes}</div>`,
+    `<div>Cam: <strong>${facingMode}</strong> | mirrorX: ${mirrorX} | resetSeq: #${cameraResetSeq}</div>`,
+    `<div>Tỉ lệ: <strong>${activeRatioId}</strong> | Zoom: ${zoomLevel}× (${zoomMode})</div>`,
+    `<div>Track: <strong>${trackRes}</strong> (${fps}) | Video: ${videoRes}</div>`,
     `<div>Max hỗ trợ: ${maxCaps}</div>`,
     `<div>${imuLine}</div>`,
+    `<div>Vẽ: <strong>${measuredRenderFps} FPS</strong> | Phân tích: ${lastAnalysisMs.toFixed(1)} ms (${hz} Hz, #${analysisCount})</div>`,
   ].join('');
 }
 
 function drawHorizon() {
   const width = canvasEl.clientWidth;
   const height = canvasEl.clientHeight;
-  if (!width || !height || !hasImu) {
+  if (!width || !height || !hasImu || !config) {
     ctx.clearRect(0, 0, width || 0, height || 0);
     return;
   }
 
   ctx.clearRect(0, 0, width, height);
 
+  const { fadeStartDeg, hideDeg } = config.horizon;
   const absRoll = Math.abs(smoothRoll);
-  if (absRoll >= LEVEL_HIDE_DEG) return;
+  if (absRoll >= hideDeg) return;
 
-  // Mờ dần mượt khi nghiêng xa để khung hình thoáng, không rối mắt
   let opacity = 1;
-  if (absRoll > LEVEL_FADE_START_DEG) {
-    opacity = 1 - (absRoll - LEVEL_FADE_START_DEG) / (LEVEL_HIDE_DEG - LEVEL_FADE_START_DEG);
+  if (absRoll > fadeStartDeg) {
+    opacity = 1 - (absRoll - fadeStartDeg) / (hideDeg - fadeStartDeg);
   }
 
   const cx = width / 2;
@@ -120,7 +217,6 @@ function drawHorizon() {
   ctx.lineCap = 'round';
 
   if (isLevelLocked) {
-    // Đạt góc & độ nghiêng: hợp nhất thành một đường liền xanh lá gọn đẹp
     const totalHalf = tickGap + tickLen;
     ctx.shadowColor = 'rgba(34, 197, 94, 0.55)';
     ctx.shadowBlur = 8;
@@ -131,7 +227,6 @@ function drawHorizon() {
     ctx.lineTo(cx + totalHalf, cy);
     ctx.stroke();
   } else {
-    // Chưa thẳng: 2 vạch mốc cố định mảnh hai bên + 1 thanh giữa nghiêng mượt kiểu Apple
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -156,9 +251,17 @@ function drawHorizon() {
   ctx.restore();
 }
 
-function handleOrientation(event) {
-  if (typeof event.gamma !== 'number' && typeof event.beta !== 'number') return;
+function resetSmoothingBuffers() {
+  hasImu = false;
+  smoothRoll = 0;
+  smoothPitch = 0;
+  isLevelLocked = false;
+}
 
+function handleOrientation(event) {
+  if (!config || (typeof event.gamma !== 'number' && typeof event.beta !== 'number')) return;
+
+  const { imuSmoothing, levelEnterDeg, levelExitDeg } = config.horizon;
   const rawRoll = typeof event.gamma === 'number' ? event.gamma : 0;
   const rawPitch = typeof event.beta === 'number' ? event.beta : 0;
 
@@ -167,29 +270,27 @@ function handleOrientation(event) {
     smoothPitch = rawPitch;
     hasImu = true;
   } else {
-    smoothRoll = smoothRoll + (rawRoll - smoothRoll) * IMU_SMOOTHING;
-    smoothPitch = smoothPitch + (rawPitch - smoothPitch) * IMU_SMOOTHING;
+    smoothRoll = smoothRoll + (rawRoll - smoothRoll) * imuSmoothing;
+    smoothPitch = smoothPitch + (rawPitch - smoothPitch) * imuSmoothing;
   }
 
-  // Hysteresis: vào khóa ở <= 1.2°, chỉ thoát khóa khi > 2.2°
   const absRoll = Math.abs(smoothRoll);
-  if (!isLevelLocked && absRoll <= LEVEL_ENTER_DEG) {
+  if (!isLevelLocked && absRoll <= levelEnterDeg) {
     isLevelLocked = true;
-  } else if (isLevelLocked && absRoll > LEVEL_EXIT_DEG) {
+  } else if (isLevelLocked && absRoll > levelExitDeg) {
     isLevelLocked = false;
   }
 }
 
-// Khối chờ phân tích nặng Tầng 2 (chạy tối đa ~5 lần/giây để mát máy)
+// Khối chờ phân tích nặng Tầng 2 (chạy ~5 lần/giây theo config.json để mát máy)
 function runHeavyAnalysis() {
   const t0 = performance.now();
-  // Tầng 2 (ánh sáng, bố cục, MediaPipe...) sẽ cắm vào đây sau.
   analysisCount += 1;
   lastAnalysisMs = performance.now() - t0;
 }
 
 function frameLoop(now) {
-  if (!cameraStage.hidden) {
+  if (!cameraStage.hidden && config) {
     drawHorizon();
 
     renderFrameCount += 1;
@@ -201,7 +302,7 @@ function frameLoop(now) {
       updateDebugPanel();
     }
 
-    if (now - lastAnalysisTime >= ANALYSIS_INTERVAL_MS) {
+    if (now - lastAnalysisTime >= config.loop.analysisIntervalMs) {
       lastAnalysisTime = now;
       runHeavyAnalysis();
     }
@@ -239,31 +340,79 @@ async function requestSensorPermission() {
   return 'Cảm biến nghiêng: sẵn sàng';
 }
 
+function stopCurrentCamera() {
+  if (activeStream) {
+    activeStream.getTracks().forEach((track) => track.stop());
+    activeStream = null;
+    activeTrack = null;
+  }
+}
+
 async function startCamera() {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('Trình duyệt không hỗ trợ camera');
   }
+  stopCurrentCamera();
   const stream = await navigator.mediaDevices.getUserMedia({
     video: {
-      facingMode: 'environment',
-      width: { ideal: IDEAL_WIDTH },
-      height: { ideal: IDEAL_HEIGHT },
+      facingMode: { ideal: facingMode },
+      width: { ideal: config.camera.idealWidth },
+      height: { ideal: config.camera.idealHeight },
     },
     audio: false,
   });
+  activeStream = stream;
   activeTrack = stream.getVideoTracks()[0] || null;
+  mirrorX = facingMode === 'user';
   videoEl.srcObject = stream;
   await videoEl.play();
+  await applyZoom();
 }
 
-videoEl.addEventListener('loadedmetadata', updateDebugPanel);
+zoomBtn.addEventListener('click', async () => {
+  if (!config) return;
+  zoomIndex = (zoomIndex + 1) % config.camera.zoomLevels.length;
+  updateZoomButton();
+  await applyZoom();
+});
+
+flipBtn.addEventListener('click', async () => {
+  if (!config) return;
+  flipBtn.disabled = true;
+  facingMode = facingMode === 'environment' ? 'user' : 'environment';
+  zoomIndex = 0;
+  updateZoomButton();
+  cameraResetSeq += 1;
+  resetSmoothingBuffers();
+  try {
+    await startCamera();
+    applyViewportRatio();
+    updateDebugPanel();
+  } catch (err) {
+    debugPanel.innerHTML = `<div>Lỗi đổi cam: ${err.name || err.message}</div>`;
+  } finally {
+    flipBtn.disabled = false;
+  }
+});
+
+videoEl.addEventListener('loadedmetadata', () => {
+  applyViewportRatio();
+  updateDebugPanel();
+});
 videoEl.addEventListener('resize', updateDebugPanel);
 
 startBtn.addEventListener('click', async () => {
   startBtn.disabled = true;
-  setStatus(['Đang xin quyền...']);
+  setStatus(['Đang tải cấu hình & xin quyền...']);
 
-  // Gọi xin quyền cảm biến trực tiếp trong sự kiện click (yêu cầu của Safari iOS)
+  try {
+    if (!config) await loadConfig();
+  } catch (err) {
+    setStatus([`Lỗi cấu hình: ${err.message}`]);
+    startBtn.disabled = false;
+    return;
+  }
+
   const sensorPromise = requestSensorPermission();
   const cameraPromise = startCamera()
     .then(() => ({ ok: true }))
@@ -280,15 +429,15 @@ startBtn.addEventListener('click', async () => {
 
   startScreen.hidden = true;
   cameraStage.hidden = false;
-  resizeOverlayCanvas();
+  applyViewportRatio();
   startImuListener();
   startFrameLoop();
   updateDebugPanel();
 });
 
 window.addEventListener('resize', () => {
-  if (!cameraStage.hidden) {
-    resizeOverlayCanvas();
+  if (!cameraStage.hidden && config) {
+    applyViewportRatio();
     updateDebugPanel();
   }
 });

@@ -1,0 +1,24 @@
+{
+  "camera": {
+    "idealWidth": 4096,
+    "idealHeight": 2160,
+    "defaultFacingMode": "environment",
+    "zoomLevels": [1, 2]
+  },
+  "horizon": {
+    "levelEnterDeg": 1.2,
+    "levelExitDeg": 2.2,
+    "fadeStartDeg": 14,
+    "hideDeg": 22,
+    "imuSmoothing": 0.14
+  },
+  "loop": {
+    "analysisIntervalMs": 200
+  },
+  "aspectRatios": [
+    { "id": "4:3", "label": "4:3", "ratio": 0.75 },
+    { "id": "16:9", "label": "16:9", "ratio": 0.5625 },
+    { "id": "1:1", "label": "1:1", "ratio": 1.0 }
+  ],
+  "defaultAspectRatioId": "4:3"
+}

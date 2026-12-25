@@ -11,8 +11,8 @@ Cập nhật lần cuối: `2026-12-25`
 | Việc 5 | Xin độ phân giải cao nhất, hiện mức thực tế ở bảng gỡ lỗi | **Đã xong** | Chờ kiểm tra trên iPhone |
 | Việc 6 | Đọc cảm biến nghiêng (IMU), vẽ đường chân trời xanh khi thẳng | **Đã xong** | Chờ kiểm tra trên iPhone |
 | Việc 7 | Vòng lặp khung hình: vẽ mỗi khung, phân tích nặng 5–10 lần/giây | **Đã xong** | Nhánh `feat/frame-loop-viec-7` (5 lần/giây, ưu tiên mát máy) |
-| Việc 8 | Tệp cấu hình, đổi tỉ lệ khung, zoom số dự phòng, lật cam sau/trước | Chờ thực hiện | Bước tiếp theo |
-| Việc 9 | PWA: manifest, service worker cache, báo "có bản mới" | Chưa bắt đầu | |
+| Việc 8 | Tệp cấu hình, đổi tỉ lệ khung, zoom số dự phòng, lật cam sau/trước | **Đã xong** | Nhánh `feat/config-aspect-zoom-flip-viec-8` |
+| Việc 9 | PWA: manifest, service worker cache, báo "có bản mới" | Chờ thực hiện | Bước tiếp theo |
 | Việc 10 | Chụp & lưu ảnh (iPhone Share / Android ImageCapture), giữ độ phân giải gốc | Chưa bắt đầu | |
 
 > **Lưu ý:** Chưa viết code tính năng nào. Chỉ chuẩn bị khung dự án và tài liệu phối hợp giữa 2 máy.
