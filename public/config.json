@@ -2,9 +2,15 @@
   "camera": {
     "idealWidth": 4096,
     "idealHeight": 2160,
+    "analysisWidth": 720,
+    "analysisHeight": 960,
+    "sampleWidth": 160,
+    "sampleHeight": 90,
     "defaultFacingMode": "environment",
     "zoomLevels": [1, 2],
-    "jpegQuality": 0.85
+    "jpegQuality": 0.85,
+    "enableWakeLock": true,
+    "aspectMatchEpsilon": 0.01
   },
   "horizon": {
     "levelEnterDeg": 1.2,
@@ -12,6 +18,17 @@
     "fadeStartDeg": 14,
     "hideDeg": 22,
     "imuSmoothing": 0.14
+  },
+  "imu": {
+    "angleLowPitchMaxDeg": -15,
+    "angleHighPitchMinDeg": 15,
+    "shakeWindowMs": 400,
+    "shakeAccelWeight": 0.6,
+    "shakeGyroWeight": 0.4,
+    "shakeAccelScale": 4.0,
+    "shakeGyroScale": 45.0,
+    "shakeSteadyMax": 0.25,
+    "steadyDurationMs": 500
   },
   "loop": {
     "analysisIntervalMs": 200
@@ -21,5 +38,147 @@
     { "id": "16:9", "label": "16:9", "ratio": 0.5625 },
     { "id": "1:1", "label": "1:1", "ratio": 1.0 }
   ],
-  "defaultAspectRatioId": "4:3"
+  "defaultAspectRatioId": "4:3",
+  "lighting": {
+    "overexposedLuma": 245,
+    "underexposedLuma": 20,
+    "frameOverexposedWarnPct": 5.0,
+    "frameOverexposedBadPct": 15.0,
+    "frameUnderexposedWarnPct": 25.0,
+    "frameUnderexposedBadPct": 50.0,
+    "frameDarkMeanMin": 55,
+    "frameBrightMeanMax": 220,
+    "frameIdealMean": 128,
+    "centerMarginRatio": 0.25,
+    "backlitDiffWarn": 35,
+    "backlitDiffBad": 70,
+    "backlightPenaltyScale": 0.65,
+    "faceBlownOutLuma": 235,
+    "faceBlownOutOverPct": 20.0,
+    "faceBlownOutContrastMin": 18,
+    "faceDarkMeanMin": 70,
+    "shadowLumaThreshold": 50,
+    "centerShadowWarnPct": 35.0,
+    "bandContrastMin": 18,
+    "smoothingAlpha": 0.25
+  },
+  "geometry": {
+    "visualMinSpanRatio": 0.55,
+    "visualMinConfidence": 0.65,
+    "visualEdgeGradMin": 22,
+    "visualMaxAbsRollDeg": 25,
+    "maxCandidateLineAngleDeg": 60,
+    "numColsMin": 8,
+    "numColsMax": 24,
+    "numColsDiv": 6,
+    "windowMinPx": 2,
+    "windowHeightRatio": 0.03,
+    "marginTopRatio": 0.08,
+    "marginBottomRatio": 0.92,
+    "inlierTolPx": 2.5,
+    "inlierTolYMin": 0.035,
+    "minPairSpanX": 0.1,
+    "inlierScoreWeight": 1000,
+    "strengthSaturationMult": 2,
+    "confidenceWeights": {
+      "consistency": 0.45,
+      "strength": 0.35,
+      "fitQuality": 0.2
+    },
+    "smoothingAlpha": 0.2
+  },
+  "subjects": {
+    "wasmBaseUrl": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm",
+    "poseModelUrl": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+    "faceModelUrl": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+    "delegate": "GPU",
+    "numPoses": 2,
+    "numFaces": 2,
+    "minPoseDetectionConfidence": 0.5,
+    "minPosePresenceConfidence": 0.5,
+    "minTrackingConfidence": 0.5,
+    "minFaceDetectionConfidence": 0.5,
+    "minFacePresenceConfidence": 0.5,
+    "minJointVisibility": 0.5,
+    "edgeClipMargin": 0.02,
+    "fullBodyHeightMin": 0.68,
+    "closeUpFaceHeightMin": 0.32,
+    "sittingHipKneeDyMax": 0.12,
+    "sittingTorsoKneeRatioMin": 1.35,
+    "eyeClosedRatioMax": 0.18,
+    "eyeClosedBlendshapeMin": 0.65,
+    "headTurnYawRatioMax": 0.38,
+    "faceOccludedMinVisibility": 0.45,
+    "faceBoxFallbackHeightRatio": 0.6,
+    "faceBoxFallbackPadXRatio": 0.15,
+    "faceBoxFallbackPadYRatio": 0.5,
+    "smoothingAlpha": 0.25
+  },
+  "scoring": {
+    "readyScoreThreshold": 0.78,
+    "horizonGoodDeg": 1.5,
+    "horizonZeroDeg": 10.0,
+    "defaultMode": "general",
+    "weights": {
+      "general": { "horizon": 0.35, "lighting": 0.35, "framing": 0.15, "headroom": 0.0, "jointCut": 0.0, "face": 0.15 },
+      "portrait": { "horizon": 0.15, "lighting": 0.25, "framing": 0.15, "headroom": 0.15, "jointCut": 0.15, "face": 0.15 },
+      "landscape": { "horizon": 0.4, "lighting": 0.3, "framing": 0.3, "headroom": 0.0, "jointCut": 0.0, "face": 0.0 },
+      "food": { "horizon": 0.25, "lighting": 0.35, "framing": 0.4, "headroom": 0.0, "jointCut": 0.0, "face": 0.0 }
+    },
+    "guidance": {
+      "guidanceHoldMs": 500,
+      "minLossToShow": 0.15
+    },
+    "stateLock": {
+      "toleranceMultiplier": 1.8,
+      "poseLockHoldMs": 2500,
+      "minAnchorScaleRef": 0.01
+    }
+  },
+  "modes": {
+    "general": {
+      "thirdTargets": [0.3333, 0.6667],
+      "framingTolerance": 0.18,
+      "framingDeadZoneRatio": 0.5
+    },
+    "portrait": {
+      "headroomTarget": 0.10,
+      "headroomTolerance": 0.06,
+      "headroomMax": 0.25,
+      "thirdTargets": [0.3333, 0.5, 0.6667],
+      "framingTolerance": 0.16,
+      "framingDeadZoneRatio": 0.5,
+      "jointCutPenaltyPerJoint": 0.25,
+      "faceIssuePenalty": 0.45
+    },
+    "landscape": {
+      "horizonThirdTargets": [0.3333, 0.6667],
+      "horizonThirdTolerance": 0.10,
+      "horizonDeadZoneRatio": 0.5,
+      "horizonFalloffMult": 1.5,
+      "skyGroundContrastDiffMin": 10
+    },
+    "food": {
+      "flatLayPitchMinDeg": 65,
+      "flatLayPitchMaxDeg": 90,
+      "angle45PitchMinDeg": 30,
+      "angle45PitchMaxDeg": 60,
+      "pitchToleranceDeg": 15,
+      "centerTargetX": 0.5,
+      "centerTargetY": 0.5,
+      "centerTolerance": 0.15,
+      "centerDeadZoneRatio": 0.5
+    }
+  },
+  "pose": {
+    "minAvgVisibility": 0.55,
+    "anchorSmoothing": 0.2,
+    "scaleSmoothing": 0.2,
+    "referenceShoulderWidthNorm": 0.28,
+    "referenceBodyHeightNorm": 0.72,
+    "minScale": 0.4,
+    "maxScale": 2.0,
+    "nominalShoulderTorsoRatio": 0.78,
+    "handheldIgnoreSegments": ["seg-left-arm", "seg-right-arm"]
+  }
 }

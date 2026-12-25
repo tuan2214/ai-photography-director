@@ -1,0 +1,415 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { PoseGuidanceEngine, evaluateSegmentRule } from '../src/layer4/poseGuidance.js';
+import { validatePoseFeedbackState } from '../src/contracts/schemas.js';
+
+const config = JSON.parse(fs.readFileSync(new URL('../public/config.json', import.meta.url), 'utf8'));
+
+const SAMPLE_POSES = [
+  {
+    id: 'pose_rear_half_a',
+    svgFile: 'pose_rear_half_a.svg',
+    viewBox: '0 0 1000 1000',
+    compatible: {
+      cameraMode: ['rear'],
+      frameScale: ['half_body'],
+      cameraAngleGroup: ['eye'],
+      postureBase: ['standing'],
+    },
+    scaleAxis: 'shoulder_width',
+    anchorNorm: { x: 0.5, y: 0.5 },
+    segments: [
+      { id: 'seg-head', priority: 3, rule: 'head_tilt_deg', range: [0, 10] },
+      { id: 'seg-left-arm', priority: 2, rule: 'left_elbow_angle', range: [70, 120] },
+      { id: 'seg-torso', priority: 1, rule: 'torso_lean_deg', range: [0, 10] },
+    ],
+  },
+  {
+    id: 'pose_rear_half_b',
+    svgFile: 'pose_rear_half_b.svg',
+    viewBox: '0 0 1000 1000',
+    compatible: {
+      cameraMode: ['rear'],
+      frameScale: ['half_body'],
+      cameraAngleGroup: ['eye'],
+      postureBase: ['standing'],
+    },
+    scaleAxis: 'body_height',
+    anchorNorm: { x: 0.5, y: 0.55 },
+    segments: [
+      { id: 'seg-torso', priority: 1, rule: 'torso_lean_deg', range: [0, 10] },
+    ],
+  },
+  {
+    id: 'pose_front_half',
+    svgFile: 'pose_front_half.svg',
+    viewBox: '0 0 1000 1000',
+    compatible: {
+      cameraMode: ['front_handheld', 'front_tripod'],
+      frameScale: ['half_body'],
+      cameraAngleGroup: ['eye'],
+      postureBase: ['standing'],
+    },
+    scaleAxis: 'shoulder_width',
+    anchorNorm: { x: 0.5, y: 0.5 },
+    segments: [
+      { id: 'seg-torso', priority: 1, rule: 'torso_lean_deg', range: [0, 10] },
+      { id: 'seg-left-arm', priority: 2, rule: 'left_elbow_angle', range: [70, 110] },
+      { id: 'seg-head', priority: 3, rule: 'head_tilt_deg', range: [0, 10] },
+    ],
+  },
+];
+
+function makeLandmarks(overrides = {}) {
+  return {
+    left_eye: { x: 0.55, y: 0.2, v: 0.95 },
+    right_eye: { x: 0.45, y: 0.2, v: 0.95 },
+    left_shoulder: { x: 0.64, y: 0.3, v: 0.95 },
+    right_shoulder: { x: 0.36, y: 0.3, v: 0.95 },
+    left_elbow: { x: 0.68, y: 0.45, v: 0.95 },
+    left_wrist: { x: 0.58, y: 0.45, v: 0.95 }, // ~90 deg elbow bend
+    left_hip: { x: 0.58, y: 0.62, v: 0.95 },
+    right_hip: { x: 0.42, y: 0.62, v: 0.95 },
+    ...overrides,
+  };
+}
+
+function makePerception(overrides = {}) {
+  return {
+    subjects: {
+      personCount: 1,
+      primaryBoxNorm: { x: 0.3, y: 0.1, w: 0.4, h: 0.72 },
+      frameScale: 'half_body',
+      postureBase: 'standing',
+      clippedJoints: [],
+      faceIssues: [],
+      avgVisibility: 0.9,
+      landmarks2D: makeLandmarks(),
+      ...(overrides.subjects || {}),
+    },
+  };
+}
+
+function makeFrameMeta(overrides = {}) {
+  return {
+    cameraFacing: 'rear',
+    isMirrored: false,
+    cameraResetSeq: 0,
+    imu: { cameraAngleGroup: 'eye' },
+    ...overrides,
+  };
+}
+
+test('empty posesConfig produces safe fallbackStatic Schema 14.5b output', () => {
+  const engine = new PoseGuidanceEngine({ config, posesConfig: [] });
+  const fb = engine.update({
+    perception: makePerception(),
+    evaluation: null,
+    frameMeta: makeFrameMeta(),
+    enabled: true,
+  });
+  assert.equal(validatePoseFeedbackState(fb).valid, true);
+  assert.equal(fb.fallbackStatic, true);
+  assert.equal(fb.selectedPoseId, null);
+  assert.equal(fb.activeSegmentId, null);
+  assert.equal(fb.isPoseLocked, false);
+});
+
+test('getCompatiblePoses filters on all 4 conditions and cyclePose rotates cleanly', () => {
+  const engine = new PoseGuidanceEngine({ config, posesConfig: SAMPLE_POSES });
+
+  const rearCompat = engine.getCompatiblePoses({
+    frameMeta: makeFrameMeta({ cameraFacing: 'rear' }),
+    perception: makePerception(),
+    cameraMode: 'auto',
+  });
+  assert.deepEqual(
+    rearCompat.map((p) => p.id),
+    ['pose_rear_half_a', 'pose_rear_half_b']
+  );
+
+  // Wrong postureBase -> zero compatible poses
+  const sitCompat = engine.getCompatiblePoses({
+    frameMeta: makeFrameMeta({ cameraFacing: 'rear' }),
+    perception: makePerception({ subjects: { postureBase: 'sitting' } }),
+    cameraMode: 'auto',
+  });
+  assert.equal(sitCompat.length, 0);
+
+  // Cycle switches selectedPoseId without affecting external stateLock
+  const stateLock = { isLocked: true, toleranceMultiplier: 1.8, lockedAnchorNorm: { cx: 0.52, cy: 0.48, scaleRef: 0.28 } };
+  const fb1 = engine.update({
+    perception: makePerception(),
+    evaluation: { stateLock },
+    frameMeta: makeFrameMeta(),
+    enabled: true,
+  });
+  assert.equal(fb1.selectedPoseId, 'pose_rear_half_a');
+  assert.equal(engine.cyclePose(1), 'pose_rear_half_b');
+  const fb2 = engine.update({
+    perception: makePerception(),
+    evaluation: { stateLock },
+    frameMeta: makeFrameMeta(),
+    enabled: true,
+  });
+  assert.equal(fb2.selectedPoseId, 'pose_rear_half_b');
+  assert.equal(stateLock.isLocked, true);
+});
+
+test('front_handheld ignores handheldIgnoreSegments while front_tripod checks all segments', () => {
+  const engine = new PoseGuidanceEngine({ config, posesConfig: SAMPLE_POSES });
+  // Straight arm (~180° elbow) fails [70, 110] rule on seg-left-arm
+  const straightArm = makePerception({
+    subjects: {
+      landmarks2D: makeLandmarks({
+        left_shoulder: { x: 0.64, y: 0.3, v: 0.95 },
+        left_elbow: { x: 0.64, y: 0.45, v: 0.95 },
+        left_wrist: { x: 0.64, y: 0.6, v: 0.95 },
+      }),
+    },
+  });
+
+  const handheld = engine.update({
+    perception: straightArm,
+    frameMeta: makeFrameMeta({ cameraFacing: 'front', isMirrored: true }),
+    enabled: true,
+    cameraMode: 'front_handheld',
+  });
+  assert.equal(handheld.renderTransform.mirrorX, true);
+  assert.equal(handheld.isPoseLocked, true);
+  assert.equal(handheld.activeSegmentId, null);
+
+  const tripod = engine.update({
+    perception: straightArm,
+    frameMeta: makeFrameMeta({ cameraFacing: 'front', isMirrored: true }),
+    enabled: true,
+    cameraMode: 'front_tripod',
+  });
+  assert.equal(tripod.isPoseLocked, false);
+  assert.equal(tripod.activeSegmentId, 'seg-left-arm');
+  assert.ok(tripod.lockedSegmentIds.includes('seg-torso'));
+});
+
+test('rear priority order emits 1 activeSegmentId then locks all passing segments', () => {
+  const engine = new PoseGuidanceEngine({ config, posesConfig: SAMPLE_POSES });
+  const failingAll = makePerception({
+    subjects: {
+      landmarks2D: makeLandmarks({
+        // Torso leaning sharply
+        left_shoulder: { x: 0.78, y: 0.3, v: 0.95 },
+        right_shoulder: { x: 0.56, y: 0.3, v: 0.95 },
+        left_hip: { x: 0.52, y: 0.62, v: 0.95 },
+        right_hip: { x: 0.38, y: 0.62, v: 0.95 },
+        // Straight arm fails too
+        left_elbow: { x: 0.78, y: 0.45, v: 0.95 },
+        left_wrist: { x: 0.78, y: 0.6, v: 0.95 },
+      }),
+    },
+  });
+
+  const s1 = engine.update({
+    perception: failingAll,
+    frameMeta: makeFrameMeta(),
+    enabled: true,
+  });
+  assert.equal(validatePoseFeedbackState(s1).valid, true);
+  assert.equal(s1.activeSegmentId, 'seg-torso');
+  assert.equal(s1.isPoseLocked, false);
+
+  const s2 = engine.update({
+    perception: makePerception(),
+    frameMeta: makeFrameMeta(),
+    enabled: true,
+  });
+  assert.equal(s2.activeSegmentId, null);
+  assert.equal(s2.isPoseLocked, true);
+  assert.deepEqual(s2.lockedSegmentIds, ['seg-torso', 'seg-left-arm', 'seg-head']);
+});
+
+test('fallbackStatic activates for personCount=0, personCount>=2, and low avgVisibility; resets on cameraResetSeq', () => {
+  const engine = new PoseGuidanceEngine({ config, posesConfig: SAMPLE_POSES });
+
+  for (const subjects of [
+    { personCount: 0, avgVisibility: 0 },
+    { personCount: 2, avgVisibility: 0.9 },
+    { personCount: 1, avgVisibility: config.pose.minAvgVisibility - 0.1 },
+  ]) {
+    const fb = engine.update({
+      perception: makePerception({ subjects }),
+      frameMeta: makeFrameMeta(),
+      enabled: true,
+    });
+    assert.equal(validatePoseFeedbackState(fb).valid, true);
+    assert.equal(fb.fallbackStatic, true);
+    assert.equal(fb.activeSegmentId, null);
+    assert.deepEqual(fb.lockedSegmentIds, []);
+    assert.equal(fb.isPoseLocked, false);
+  }
+
+  // Advance smoothing toward locked anchor (0.8, 0.2), then bump cameraResetSeq
+  engine.update({
+    perception: makePerception(),
+    evaluation: { stateLock: { lockedAnchorNorm: { cx: 0.8, cy: 0.2, scaleRef: 0.28 } } },
+    frameMeta: makeFrameMeta({ cameraResetSeq: 0 }),
+    enabled: true,
+  });
+  engine.cyclePose(1);
+  const afterReset = engine.update({
+    perception: makePerception(),
+    evaluation: null,
+    frameMeta: makeFrameMeta({ cameraResetSeq: 1 }),
+    enabled: true,
+  });
+  // Pose selection resets back to first compatible pose and anchor snaps back cleanly
+  assert.equal(afterReset.selectedPoseId, 'pose_rear_half_a');
+  assert.equal(afterReset.renderTransform.xNorm, 0.5);
+});
+
+test('evaluateSegmentRule computes shoulder_yaw_deg correctly for front vs rotated torso', () => {
+  const opts = { aspectRatio: 1, nominalShoulderTorsoRatio: config.pose.nominalShoulderTorsoRatio };
+  const front = evaluateSegmentRule(
+    'shoulder_yaw_deg',
+    {
+      left_shoulder: { x: 0.64, y: 0.3, v: 0.95 },
+      right_shoulder: { x: 0.36, y: 0.3, v: 0.95 },
+      left_hip: { x: 0.6, y: 0.66, v: 0.95 },
+      right_hip: { x: 0.4, y: 0.66, v: 0.95 },
+    },
+    [0, 15],
+    0.5,
+    opts
+  );
+  assert.equal(front.pass, true);
+
+  const turned45 = evaluateSegmentRule(
+    'shoulder_yaw_deg',
+    {
+      left_shoulder: { x: 0.6, y: 0.3, v: 0.95 },
+      right_shoulder: { x: 0.4, y: 0.3, v: 0.95 },
+      left_hip: { x: 0.56, y: 0.66, v: 0.95 },
+      right_hip: { x: 0.44, y: 0.66, v: 0.95 },
+    },
+    [25, 60],
+    0.5,
+    opts
+  );
+  assert.equal(turned45.pass, true);
+});
+
+test('evaluateSegmentRule and PoseGuidanceEngine compensate isotropically across aspect ratios', () => {
+  const nominal = config.pose.nominalShoulderTorsoRatio;
+  const trueYawDeg = 40;
+  const physTorsoH = 0.32;
+  const physShoulderW = physTorsoH * nominal * Math.cos((trueYawDeg * Math.PI) / 180);
+
+  const ratios = [
+    { id: '1:1', w: 720, h: 720 },
+    { id: '3:4', w: 720, h: 960 },
+    { id: '9:16', w: 540, h: 960 },
+    { id: '4:3', w: 960, h: 720 },
+    { id: '16:9', w: 960, h: 540 },
+  ];
+
+  for (const r of ratios) {
+    const ar = r.w / r.h;
+    const dxS = physShoulderW / ar;
+    const yawCheck = evaluateSegmentRule(
+      'shoulder_yaw_deg',
+      {
+        left_shoulder: { x: 0.5 + dxS / 2, y: 0.3, v: 0.95 },
+        right_shoulder: { x: 0.5 - dxS / 2, y: 0.3, v: 0.95 },
+        left_hip: { x: 0.5 + dxS / 4, y: 0.3 + physTorsoH, v: 0.95 },
+        right_hip: { x: 0.5 - dxS / 4, y: 0.3 + physTorsoH, v: 0.95 },
+      },
+      [25, 60],
+      0.5,
+      { aspectRatio: ar, nominalShoulderTorsoRatio: nominal }
+    );
+    assert.ok(
+      Math.abs(yawCheck.value - trueYawDeg) < 0.2,
+      `${r.id}: expected ~${trueYawDeg}°, got ${yawCheck.value}`
+    );
+    assert.equal(yawCheck.pass, true, `${r.id}: expected pass=true`);
+
+    // 45° elbow, head tilt, and torso lean remain invariant under aspect scaling
+    const dY = 0.1;
+    const dX = dY / ar;
+    const elbow = evaluateSegmentRule(
+      'left_elbow_angle',
+      {
+        left_shoulder: { x: 0.5, y: 0.2, v: 0.95 },
+        left_elbow: { x: 0.5, y: 0.4, v: 0.95 },
+        left_wrist: { x: 0.5 + dX, y: 0.4 - dY, v: 0.95 },
+      },
+      [40, 50],
+      0.5,
+      { aspectRatio: ar }
+    );
+    assert.ok(Math.abs(elbow.value - 45) < 0.2, `${r.id} elbow: got ${elbow.value}`);
+
+    const head = evaluateSegmentRule(
+      'head_tilt_deg',
+      {
+        left_eye: { x: 0.5 + dX, y: 0.2 + dY, v: 0.95 },
+        right_eye: { x: 0.5, y: 0.2, v: 0.95 },
+      },
+      [40, 50],
+      0.5,
+      { aspectRatio: ar }
+    );
+    assert.ok(Math.abs(head.value - 45) < 0.2, `${r.id} head: got ${head.value}`);
+
+    const lean = evaluateSegmentRule(
+      'torso_lean_deg',
+      {
+        left_shoulder: { x: 0.5 + dX + 0.05, y: 0.3, v: 0.95 },
+        right_shoulder: { x: 0.5 + dX - 0.05, y: 0.3, v: 0.95 },
+        left_hip: { x: 0.55, y: 0.3 + dY, v: 0.95 },
+        right_hip: { x: 0.45, y: 0.3 + dY, v: 0.95 },
+      },
+      [40, 50],
+      0.5,
+      { aspectRatio: ar }
+    );
+    assert.ok(Math.abs(lean.value - 45) < 0.2, `${r.id} lean: got ${lean.value}`);
+  }
+
+  // Missing nominalShoulderTorsoRatio fails fast instead of falling back to a hardcoded constant
+  assert.throws(() =>
+    evaluateSegmentRule(
+      'shoulder_yaw_deg',
+      makeLandmarks(),
+      [0, 60],
+      0.5,
+      { aspectRatio: 1 }
+    ),
+    TypeError
+  );
+
+  // Width-normalized level shoulders matching referenceShoulderWidthNorm yield scale === 1 across ratios
+  for (const r of [
+    { id: '1:1', w: 720, h: 720 },
+    { id: '3:4', w: 720, h: 960 },
+    { id: '9:16', w: 540, h: 960 },
+  ]) {
+    const engine = new PoseGuidanceEngine({ config, posesConfig: SAMPLE_POSES });
+    const half = config.pose.referenceShoulderWidthNorm / 2;
+    const fb = engine.update({
+      perception: makePerception({
+        subjects: {
+          landmarks2D: makeLandmarks({
+            left_shoulder: { x: 0.5 + half, y: 0.3, v: 0.95 },
+            right_shoulder: { x: 0.5 - half, y: 0.3, v: 0.95 },
+          }),
+        },
+      }),
+      frameMeta: makeFrameMeta({ analysisSize: { width: r.w, height: r.h } }),
+      enabled: true,
+    });
+    assert.ok(
+      Math.abs(fb.renderTransform.scale - 1) < 1e-6,
+      `${r.id}: expected scale === 1, got ${fb.renderTransform.scale}`
+    );
+  }
+});

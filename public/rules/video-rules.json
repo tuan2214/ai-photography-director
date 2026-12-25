@@ -1,0 +1,125 @@
+{
+  "version": "0.4.0",
+  "rules": [
+    {
+      "id": "rule_headroom_portrait",
+      "source": "Spec v0.4 §5.2",
+      "category": "portrait",
+      "metric": "headroomRatio",
+      "condition": "near",
+      "threshold": 0.1,
+      "conflictFlag": false,
+      "note": "Khoảng trống trên đầu mẫu chân dung khoảng 1/10 chiều cao khung hình."
+    },
+    {
+      "id": "rule_horizon_straight",
+      "source": "Spec v0.4 §5.1",
+      "category": "general",
+      "metric": "absHorizonDeg",
+      "condition": "<=",
+      "threshold": 1.5,
+      "conflictFlag": false,
+      "note": "Giữ đường chân trời thẳng trong ngưỡng tốt (hysteresis hiển thị Apple 1.2°/2.2°)."
+    },
+    {
+      "id": "rule_horizon_thirds_landscape",
+      "source": "Spec v0.4 §5.3",
+      "category": "landscape",
+      "metric": "horizonYNorm",
+      "condition": "near_any",
+      "threshold": [0.3333, 0.6667],
+      "conflictFlag": false,
+      "note": "Chụp phong cảnh nên đặt đường chân trời gần vạch 1/3 trên hoặc 1/3 dưới."
+    },
+    {
+      "id": "rule_frame_overexposed",
+      "source": "Spec v0.4 §3.1",
+      "category": "lighting",
+      "metric": "overexposedPct",
+      "condition": "<=",
+      "threshold": 5.0,
+      "conflictFlag": false,
+      "note": "Cảnh báo khi vùng cháy sáng toàn khung vượt 5%."
+    },
+    {
+      "id": "rule_face_blown_out",
+      "source": "Spec v0.4 §3.1",
+      "category": "lighting",
+      "metric": "isFaceBlownOut",
+      "condition": "==",
+      "threshold": false,
+      "conflictFlag": false,
+      "note": "Ưu tiên sửa khi mặt thật sự cháy mất chi tiết (không phạt nhầm viền tóc nghệ thuật)."
+    },
+    {
+      "id": "rule_backlight_hint",
+      "source": "Spec v0.4 §3.1",
+      "category": "lighting",
+      "metric": "backlitDiff",
+      "condition": "<=",
+      "threshold": 35,
+      "conflictFlag": true,
+      "note": "Gợi ý đổi góc khi ngược sáng; xung đột với ảnh ngược sáng nghệ thuật nên có công tắc acceptBacklight."
+    },
+    {
+      "id": "rule_steady_hold",
+      "source": "Spec v0.4 §3.2",
+      "category": "stability",
+      "metric": "steadyDurationMs",
+      "condition": ">=",
+      "threshold": 500,
+      "conflictFlag": false,
+      "note": "Máy phải yên liên tục tối thiểu 0.5 giây trước khi báo sẵn sàng chụp."
+    },
+    {
+      "id": "rule_food_flat_lay_pitch",
+      "source": "Spec v0.4 §5.4",
+      "category": "food",
+      "metric": "pitchDeg",
+      "condition": "between",
+      "threshold": [65, 90],
+      "conflictFlag": false,
+      "note": "Góc chụp đồ ăn từ trên xuống (flat-lay, máy cúi xuống theo quy ước pitchDeg dương)."
+    },
+    {
+      "id": "rule_food_45_pitch",
+      "source": "Spec v0.4 §5.4",
+      "category": "food",
+      "metric": "pitchDeg",
+      "condition": "between",
+      "threshold": [30, 60],
+      "conflictFlag": false,
+      "note": "Góc chụp đồ ăn nghiêng khoảng 45° hướng xuống mặt bàn."
+    },
+    {
+      "id": "rule_food_center_shadow",
+      "source": "Spec v0.4 §5.4",
+      "category": "food",
+      "metric": "centerShadowPct",
+      "condition": "<=",
+      "threshold": 35.0,
+      "conflictFlag": false,
+      "note": "Cảnh báo bóng đổ gắt che vùng trung tâm món ăn."
+    },
+    {
+      "id": "rule_no_joint_clip",
+      "source": "Spec v0.4 §5.2",
+      "category": "portrait",
+      "metric": "clippedJoints.length",
+      "condition": "==",
+      "threshold": 0,
+      "conflictFlag": false,
+      "note": "Tránh cắt ngang các khớp cổ tay, khuỷu tay, đầu gối, mắt cá ở mép khung."
+    },
+    {
+      "id": "rule_pose_tolerance_multiplier",
+      "source": "Spec v0.4 §4.2",
+      "category": "stateLock",
+      "metric": "toleranceMultiplier",
+      "condition": "==",
+      "threshold": 1.8,
+      "conflictFlag": false,
+      "note": "Hệ số nới dung sai góc máy khi chuyển mềm sang pha sửa dáng (1.6x–2.0x)."
+    }
+  ]
+}
