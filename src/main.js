@@ -9,6 +9,7 @@ const LEVEL_EXIT_DEG = 2.2;  // Mở khóa khi nghiêng > 2.2° (hysteresis trá
 const LEVEL_FADE_START_DEG = 14; // Bắt đầu mờ dần khi nghiêng xa
 const LEVEL_HIDE_DEG = 22;       // Ẩn hẳn khi nghiêng quá 22° để đỡ rối mắt
 const IMU_SMOOTHING = 0.14;      // Lọc mượt êm hơn, giảm giật tay
+const ANALYSIS_INTERVAL_MS = 200; // Phân tích nặng ~5 lần/giây (mát máy, tiết kiệm pin)
 
 const app = document.querySelector('#app');
 app.innerHTML = `
@@ -40,6 +41,13 @@ let smoothRoll = 0;
 let smoothPitch = 0;
 let isLevelLocked = false;
 let imuListening = false;
+let rafId = null;
+let renderFrameCount = 0;
+let lastFpsTime = 0;
+let measuredRenderFps = 0;
+let lastAnalysisTime = 0;
+let lastAnalysisMs = 0;
+let analysisCount = 0;
 
 function setStatus(lines) {
   statusEl.innerHTML = lines.map((line) => `<p>${line}</p>`).join('');
@@ -170,9 +178,42 @@ function handleOrientation(event) {
   } else if (isLevelLocked && absRoll > LEVEL_EXIT_DEG) {
     isLevelLocked = false;
   }
+}
 
-  drawHorizon();
-  updateDebugPanel();
+// Khối chờ phân tích nặng Tầng 2 (chạy tối đa ~5 lần/giây để mát máy)
+function runHeavyAnalysis() {
+  const t0 = performance.now();
+  // Tầng 2 (ánh sáng, bố cục, MediaPipe...) sẽ cắm vào đây sau.
+  analysisCount += 1;
+  lastAnalysisMs = performance.now() - t0;
+}
+
+function frameLoop(now) {
+  if (!cameraStage.hidden) {
+    drawHorizon();
+
+    renderFrameCount += 1;
+    if (lastFpsTime === 0) lastFpsTime = now;
+    if (now - lastFpsTime >= 1000) {
+      measuredRenderFps = Math.round((renderFrameCount * 1000) / (now - lastFpsTime));
+      renderFrameCount = 0;
+      lastFpsTime = now;
+      updateDebugPanel();
+    }
+
+    if (now - lastAnalysisTime >= ANALYSIS_INTERVAL_MS) {
+      lastAnalysisTime = now;
+      runHeavyAnalysis();
+    }
+  }
+  rafId = requestAnimationFrame(frameLoop);
+}
+
+function startFrameLoop() {
+  if (rafId !== null) return;
+  lastFpsTime = 0;
+  lastAnalysisTime = 0;
+  rafId = requestAnimationFrame(frameLoop);
 }
 
 function startImuListener() {
@@ -241,6 +282,7 @@ startBtn.addEventListener('click', async () => {
   cameraStage.hidden = false;
   resizeOverlayCanvas();
   startImuListener();
+  startFrameLoop();
   updateDebugPanel();
 });
 
