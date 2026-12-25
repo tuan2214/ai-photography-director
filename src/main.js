@@ -18,8 +18,13 @@ app.innerHTML = `
 
     <aside id="debug-panel" class="debug-panel" aria-live="polite">Đang đọc thông số...</aside>
 
+    <button id="update-banner" class="update-banner" type="button" hidden>
+      Có bản mới, bấm để tải
+    </button>
+
     <div class="controls-bar">
       <div id="ratio-group" class="ratio-group" role="group" aria-label="Tỉ lệ khung hình"></div>
+      <button id="capture-btn" class="capture-btn" type="button" aria-label="Chụp ảnh"></button>
       <div class="action-group">
         <button id="zoom-btn" class="control-btn" type="button">1×</button>
         <button id="flip-btn" class="control-btn" type="button">Lật cam</button>
@@ -38,6 +43,8 @@ const canvasEl = document.querySelector('#overlay-canvas');
 const ctx = canvasEl.getContext('2d');
 const debugPanel = document.querySelector('#debug-panel');
 const ratioGroup = document.querySelector('#ratio-group');
+const captureBtn = document.querySelector('#capture-btn');
+const updateBanner = document.querySelector('#update-banner');
 const zoomBtn = document.querySelector('#zoom-btn');
 const flipBtn = document.querySelector('#flip-btn');
 
@@ -441,3 +448,107 @@ window.addEventListener('resize', () => {
     updateDebugPanel();
   }
 });
+
+// Việc 10: Chụp & lưu ảnh gốc không dính lớp vẽ canvas (ImageCapture / Share API iPhone)
+async function captureCleanBlob() {
+  if (typeof window.ImageCapture === 'function' && activeTrack) {
+    try {
+      const imageCapture = new window.ImageCapture(activeTrack);
+      const blob = await imageCapture.takePhoto();
+      if (blob && blob.size > 0) return { blob, method: 'ImageCapture' };
+    } catch {
+      // Dự phòng sang chụp trực tiếp từ <video> ở độ phân giải gốc
+    }
+  }
+
+  const vw = videoEl.videoWidth;
+  const vh = videoEl.videoHeight;
+  if (!vw || !vh) throw new Error('Video chưa sẵn sàng');
+
+  const off = document.createElement('canvas');
+  off.width = vw;
+  off.height = vh;
+  const offCtx = off.getContext('2d');
+  if (mirrorX) {
+    offCtx.translate(vw, 0);
+    offCtx.scale(-1, 1);
+  }
+  offCtx.drawImage(videoEl, 0, 0, vw, vh);
+
+  const blob = await new Promise((resolve, reject) => {
+    off.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('Không tạo được ảnh JPEG'))),
+      'image/jpeg',
+      0.95
+    );
+  });
+  return { blob, method: `video ${vw}×${vh}` };
+}
+
+captureBtn.addEventListener('click', async () => {
+  if (!activeTrack) return;
+  captureBtn.disabled = true;
+  try {
+    const { blob, method } = await captureCleanBlob();
+    const ext = blob.type.includes('png') ? 'png' : 'jpg';
+    const fileName = `ai-photo-${Date.now()}.${ext}`;
+    const file = new File([blob], fileName, { type: blob.type || 'image/jpeg' });
+
+    if (navigator.canShare?.({ files: [file] }) && typeof navigator.share === 'function') {
+      await navigator.share({ files: [file], title: 'AI Photography Director' });
+    } else {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+    updateDebugPanel();
+    debugPanel.innerHTML += `<div>Đã chụp: <strong>${method}</strong></div>`;
+  } catch (err) {
+    if (err?.name !== 'AbortError') {
+      debugPanel.innerHTML += `<div>Lỗi chụp: ${err?.message || err?.name}</div>`;
+    }
+  } finally {
+    captureBtn.disabled = false;
+  }
+});
+
+// Việc 9: Đăng ký Service Worker & hiện thanh báo khi có bản mới
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', async () => {
+    try {
+      const reg = await navigator.serviceWorker.register('/sw.js');
+      const showUpdate = (worker) => {
+        if (!worker) return;
+        updateBanner.hidden = false;
+        updateBanner.onclick = () => {
+          worker.postMessage({ type: 'SKIP_WAITING' });
+        };
+      };
+
+      if (reg.waiting) showUpdate(reg.waiting);
+      reg.addEventListener('updatefound', () => {
+        const nextWorker = reg.installing;
+        if (!nextWorker) return;
+        nextWorker.addEventListener('statechange', () => {
+          if (nextWorker.state === 'installed' && navigator.serviceWorker.controller) {
+            showUpdate(nextWorker);
+          }
+        });
+      });
+
+      let refreshing = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (refreshing) return;
+        refreshing = true;
+        window.location.reload();
+      });
+    } catch {
+      // Bỏ qua lỗi đăng ký SW trên môi trường không hỗ trợ
+    }
+  });
+}
