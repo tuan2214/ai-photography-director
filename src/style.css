@@ -10,6 +10,7 @@ body {
   padding: 0;
   width: 100%;
   height: 100%;
+  overflow: hidden;
   background: #000;
   color: #fff;
   font-family: system-ui, -apple-system, sans-serif;
@@ -29,6 +30,11 @@ body {
   min-height: 100%;
   padding: 24px;
   text-align: center;
+}
+
+.start-screen[hidden],
+.camera-stage[hidden] {
+  display: none;
 }
 
 .title {
@@ -62,4 +68,27 @@ body {
 
 .status p {
   margin: 4px 0;
+}
+
+.camera-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #000;
+}
+
+.camera-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.overlay-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
