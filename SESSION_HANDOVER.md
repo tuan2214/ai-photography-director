@@ -80,6 +80,10 @@ await core.start();  // Xin quyền camera & IMU song song, bật FrameLoop, t�
 - **Định dạng `rule` hỗ trợ trong `poseGuidance.js`:** `shoulder_yaw_deg`, `shoulder_tilt_deg`, `left_elbow_angle`, `right_elbow_angle`, `head_tilt_deg`, `left_knee_angle`, `right_knee_angle`, `torso_lean_deg`.
 - **Service Worker (`public/sw.js`):** Máy B khi thêm `public/poses.config.json`, `public/assets/poses/*.svg`, và icon PNG cần nâng `CACHE_NAME`, precache thêm các tài nguyên đó, và cache runtime cho WASM/model MediaPipe nếu muốn chạy offline đầy đủ.
 - **Chuẩn tọa độ:** Toàn bộ tọa độ `0.0 → 1.0` ở Tầng 2–4 đã chuẩn hóa theo đúng vùng ảnh **đã cắt theo `aspectRatio`, đã zoom, và đã lật gương `mirrorX`** khi dùng cam trước.
+- **Lưu ý chế độ Đồ ăn (`food.js`) khi không có người:** `primaryBoxNorm` hiện đến từ `PoseLandmarker` (nhận diện người), nên khung chỉ có món ăn sẽ tạm trả `framing = 1` an toàn cho đến khi Máy B bổ sung detector đồ ăn.
+- **Lưu ý desktop không có IMU (`hasImu === false`):** Theo Schema 14.2, `buildCameraFrameMeta()` bỏ qua cờ `hasImu` và xuất `rollDeg: 0, pitchDeg: 0, shakeScore: 0` → `GeometryTracker` trả `horizonSource: 'imu'`, `horizonConfidence: 1.0`, `isSteady: true` sau 500 ms. UI Tầng 5 nên kiểm tra `snapshot.state.imuState.hasImu` để biết thiết bị có cảm biến thật hay không.
+- **Tự đặt lại `cameraPoseMode` khi đổi hướng camera:** `flipCamera()` và `selectCameraDevice()` tự đặt lại `cameraPoseMode = 'auto'` khi `cameraFacing` đổi (`rear` ↔ `front`) để tránh kẹt cấu hình cũ (ví dụ `'front_tripod'` trên cam sau hoặc `'rear'` trên cam trước đang lật gương).
+- **Lưu ý thiết bị di động single-ISP:** `CameraController.start()` giữ nguyên stream cũ đang chạy cho đến khi `getUserMedia()` mới thành công (commit-after-success). Cần test thực tế `flipCamera()` và rút/cắm camera USB-C trên iPhone/Android thật để kiểm tra trường hợp phần cứng báo `NotReadableError` nếu chỉ cho mở 1 luồng ISP tại một thời điểm.
 
 ---
 
