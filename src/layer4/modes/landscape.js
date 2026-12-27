@@ -72,7 +72,14 @@ function scoreLighting(perception, config, options = {}) {
 function evaluateLandscapeFramingParts(perception, config) {
   const lm = config.modes.landscape;
   const lc = config.lighting;
-  const targets = Array.isArray(lm.horizonThirdTargets) ? lm.horizonThirdTargets : [];
+  const bands = perception?.lighting?.bands;
+  const baseTargets = Array.isArray(lm.horizonThirdTargets) ? lm.horizonThirdTargets : [];
+  const hasStrongWaterReflection =
+    Number.isFinite(bands?.waterRatio) && bands.waterRatio >= lm.waterReflectionRatioMin;
+  const targets =
+    baseTargets.length > 0 && hasStrongWaterReflection && !baseTargets.includes(0.5)
+      ? [...baseTargets, 0.5]
+      : baseTargets;
   const tol = lm.horizonThirdTolerance;
   const yNorm = perception?.geometry?.horizonYNorm;
 
@@ -90,17 +97,25 @@ function evaluateLandscapeFramingParts(perception, config) {
         : clamp(1 - (minDist - deadZone) / Math.max(tol * lm.horizonFalloffMult, 1e-6), 0, 1);
   }
 
-  const bands = perception?.lighting?.bands;
   let foregroundScore = 1;
   let skyGroundScore = 1;
 
   if (bands && lc) {
+    let contrastScore = 1;
+    let detailScore = 1;
     if (Number.isFinite(bands.bottomContrast) && lc.bandContrastMin > 0) {
-      foregroundScore =
+      contrastScore =
         bands.bottomContrast >= lc.bandContrastMin
           ? 1
           : clamp(bands.bottomContrast / lc.bandContrastMin, 0, 1);
     }
+    if (Number.isFinite(bands.bottomDetailRatio) && lm.foregroundDetailMin > 0) {
+      detailScore =
+        bands.bottomDetailRatio >= lm.foregroundDetailMin
+          ? 1
+          : clamp(bands.bottomDetailRatio / Math.max(lm.foregroundDetailMin, 1e-6), 0, 1);
+    }
+    foregroundScore = Math.min(contrastScore, detailScore);
     if (
       Number.isFinite(bands.topMeanLuma) &&
       Number.isFinite(bands.middleMeanLuma) &&
@@ -207,9 +222,15 @@ export const landscapeMode = {
           parts.placementScore <= parts.foregroundScore &&
           parts.placementScore <= parts.skyGroundScore
         ) {
+          const skyRatio = perception?.lighting?.bands?.skyRatio;
+          const message = Number.isFinite(skyRatio)
+            ? skyRatio >= config.modes.landscape.skyDominantRatioMin
+              ? 'Hạ máy đặt chân trời xuống vạch 1/3 dưới'
+              : 'Nâng máy đặt chân trời lên vạch 1/3 trên'
+            : 'Đặt chân trời ở vạch 1/3';
           return {
             key: 'horizon_thirds',
-            message: 'Đặt chân trời ở vạch 1/3',
+            message,
             reason: 'Đường chân trời đang nằm giữa khung',
             priority,
           };

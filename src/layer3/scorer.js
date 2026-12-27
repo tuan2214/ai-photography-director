@@ -165,9 +165,6 @@ function scoreHeadroomBaseline(perception, config) {
   const top = box.y;
   const diff = Math.abs(top - pc.headroomTarget);
   if (diff <= pc.headroomTolerance) return 1.0;
-  if (top > pc.headroomMax) {
-    return clamp(1 - (top - pc.headroomTolerance) / Math.max(pc.headroomMax, 1e-6), 0, 1);
-  }
   return clamp(1 - (diff - pc.headroomTolerance) / Math.max(pc.headroomMax - pc.headroomTarget, 1e-6), 0, 1);
 }
 

@@ -114,20 +114,56 @@ function scoreLighting(perception, config, options = {}) {
   return clamp(1 - penalty, 0, 1);
 }
 
-function scoreFraming(perception, config) {
+function evaluateFoodFramingParts(perception, config) {
   const box = perception?.subjects?.primaryBoxNorm;
-  if (!box || !Number.isFinite(box.x) || !Number.isFinite(box.y)) return 1;
+  if (!box || !Number.isFinite(box.x) || !Number.isFinite(box.y)) {
+    return { centerScore: 1, areaScore: 1, edgeScore: 1, combined: 1, dx: 0, dy: 0 };
+  }
 
-  const { centerTargetX, centerTargetY, centerTolerance, centerDeadZoneRatio } = config.modes.food;
-  if (!Number.isFinite(centerTolerance) || centerTolerance <= 0) return 1;
+  const fm = config.modes.food;
+  const hasW = Number.isFinite(box.w);
+  const hasH = Number.isFinite(box.h);
+  const cx = box.x + (hasW ? box.w / 2 : 0);
+  const cy = box.y + (hasH ? box.h / 2 : 0);
+  const dx = cx - fm.centerTargetX;
+  const dy = cy - fm.centerTargetY;
 
-  const cx = box.x + (Number.isFinite(box.w) ? box.w / 2 : 0);
-  const cy = box.y + (Number.isFinite(box.h) ? box.h / 2 : 0);
-  const dist = Math.hypot(cx - centerTargetX, cy - centerTargetY);
+  let centerScore = 1;
+  if (Number.isFinite(fm.centerTolerance) && fm.centerTolerance > 0) {
+    const dist = Math.hypot(dx, dy);
+    const deadZone = fm.centerTolerance * fm.centerDeadZoneRatio;
+    centerScore =
+      dist <= deadZone
+        ? 1
+        : clamp(1 - (dist - deadZone) / Math.max(fm.centerTolerance, 1e-6), 0, 1);
+  }
 
-  const deadZone = centerTolerance * centerDeadZoneRatio;
-  if (dist <= deadZone) return 1;
-  return clamp(1 - (dist - deadZone) / Math.max(centerTolerance, 1e-6), 0, 1);
+  let areaScore = 1;
+  if (hasW && hasH) {
+    const area = Math.max(0, box.w) * Math.max(0, box.h);
+    areaScore = clamp(area / Math.max(fm.foodMinAreaTarget, 1e-6), 0, 1);
+  }
+
+  let edgeScore = 1;
+  if (hasW && hasH) {
+    const minMargin = Math.min(box.x, box.y, 1 - (box.x + box.w), 1 - (box.y + box.h));
+    if (minMargin < fm.foodEdgeClipMargin) {
+      edgeScore = clamp(minMargin / Math.max(fm.foodEdgeClipMargin, 1e-6), 0, 1);
+    }
+  }
+
+  return {
+    centerScore,
+    areaScore,
+    edgeScore,
+    combined: Math.min(centerScore, areaScore, edgeScore),
+    dx,
+    dy,
+  };
+}
+
+function scoreFraming(perception, config) {
+  return evaluateFoodFramingParts(perception, config).combined;
 }
 
 function lightingGuidance(perception, config, options, priority) {
@@ -210,9 +246,14 @@ export const foodMode = {
       case 'horizon': {
         const pitchInfo = scoreFoodPitch(frameMeta, config);
         if (pitchInfo.score < 1) {
+          const fm = config.modes.food;
+          const message =
+            pitchInfo.pitch < fm.angle45PitchMinDeg
+              ? 'Cúi máy xuống góc 45° hoặc thẳng 90°'
+              : 'Nghiêng rõ 45° hoặc cúi thẳng 90°';
           return {
             key: 'food_pitch',
-            message: 'Chụp thẳng từ trên (90°) hoặc nghiêng 45°',
+            message,
             reason: `Góc máy hiện tại ${Math.round(pitchInfo.pitch)}° chưa hợp đồ ăn`,
             priority,
           };
@@ -226,13 +267,47 @@ export const foodMode = {
       }
       case 'lighting':
         return lightingGuidance(perception, config, options, priority);
-      case 'framing':
+      case 'framing': {
+        const parts = evaluateFoodFramingParts(perception, config);
+        if (
+          parts.edgeScore <= parts.areaScore &&
+          parts.edgeScore <= parts.centerScore &&
+          parts.edgeScore < 1
+        ) {
+          return {
+            key: 'food_edge_clip',
+            message: 'Lùi nhẹ để không cắt mép món ăn',
+            reason: 'Món ăn quá sát mép khung hình',
+            priority,
+          };
+        }
+        if (parts.areaScore <= parts.centerScore && parts.areaScore < 1) {
+          return {
+            key: 'food_too_far',
+            message: 'Đưa máy lại gần món ăn hơn',
+            reason: 'Món ăn còn nhỏ trong khung hình',
+            priority,
+          };
+        }
+        let message = 'Đặt món ăn vào giữa khung';
+        if (Math.abs(parts.dx) >= Math.abs(parts.dy) && parts.dx !== 0) {
+          message =
+            parts.dx < 0
+              ? 'Dịch máy sang trái đưa món ăn vào giữa'
+              : 'Dịch máy sang phải đưa món ăn vào giữa';
+        } else if (parts.dy !== 0) {
+          message =
+            parts.dy < 0
+              ? 'Dịch máy lên đưa món ăn vào giữa'
+              : 'Dịch máy xuống đưa món ăn vào giữa';
+        }
         return {
           key: 'food_center',
-          message: 'Đặt món ăn vào giữa khung',
+          message,
           reason: 'Món ăn đang lệch khỏi tâm',
           priority,
         };
+      }
       default:
         return {
           key: factorKey,

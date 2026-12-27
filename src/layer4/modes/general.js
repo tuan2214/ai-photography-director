@@ -151,6 +151,29 @@ function lightingGuidance(perception, config, options, priority) {
   };
 }
 
+function directionalFramingMessage(box, targets, fallbackMessage) {
+  if (
+    !box ||
+    !Number.isFinite(box.x) ||
+    !Number.isFinite(box.w) ||
+    !Array.isArray(targets) ||
+    targets.length === 0
+  ) {
+    return fallbackMessage;
+  }
+  const cx = box.x + box.w / 2;
+  let nearest = targets[0];
+  let minDist = Math.abs(cx - nearest);
+  for (let i = 1; i < targets.length; i += 1) {
+    const dist = Math.abs(cx - targets[i]);
+    if (dist < minDist) {
+      minDist = dist;
+      nearest = targets[i];
+    }
+  }
+  return cx < nearest ? 'Đưa chủ thể sang phải một chút' : 'Đưa chủ thể sang trái một chút';
+}
+
 export const generalMode = {
   id: 'general',
   label: 'Chung',
@@ -180,7 +203,11 @@ export const generalMode = {
       case 'framing':
         return {
           key: 'framing',
-          message: 'Đưa chủ thể gần vạch 1/3',
+          message: directionalFramingMessage(
+            perception?.subjects?.primaryBoxNorm,
+            config?.modes?.general?.thirdTargets,
+            'Đưa chủ thể gần vạch 1/3'
+          ),
           reason: 'Bố cục chưa cân đối',
           priority,
         };

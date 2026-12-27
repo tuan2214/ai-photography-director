@@ -334,3 +334,31 @@ test('isFaceBlownOut strictly outranks severe backlight in all 4 modes and Evalu
   });
   assert.equal(e3.phase, 'READY_TO_SHOOT');
 });
+
+test('scoreHeadroomBaseline is continuous across headroomMax boundary', () => {
+  const baselinePortraitSpec = { id: 'portrait' };
+  const hMax = config.modes.portrait.headroomMax;
+  const sAt = computeScores({
+    perception: makePerception({
+      subjects: { personCount: 1, primaryBoxNorm: { x: 0.3, y: hMax, w: 0.4, h: 0.6 } },
+    }),
+    frameMeta: makeFrameMeta(),
+    modeSpec: baselinePortraitSpec,
+    config,
+  }).headroom;
+  const sJustPast = computeScores({
+    perception: makePerception({
+      subjects: { personCount: 1, primaryBoxNorm: { x: 0.3, y: hMax + 0.001, w: 0.4, h: 0.6 } },
+    }),
+    frameMeta: makeFrameMeta(),
+    modeSpec: baselinePortraitSpec,
+    config,
+  }).headroom;
+
+  assert.ok(sJustPast <= sAt, `expected monotonic decrease: ${sAt} -> ${sJustPast}`);
+  assert.ok(
+    Math.abs(sAt - sJustPast) < 0.02,
+    `expected smooth continuity across headroomMax (${hMax}): ${sAt} vs ${sJustPast}`
+  );
+  assert.ok(Math.abs(sAt - 0.4) < 1e-6, `expected 0.4 at headroomMax, got ${sAt}`);
+});

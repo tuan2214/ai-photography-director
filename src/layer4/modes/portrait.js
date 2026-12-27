@@ -104,13 +104,59 @@ function scoreHeadroom(perception, config) {
   return clamp(1 - (diff - pc.headroomTolerance) / span, 0, 1);
 }
 
-function scoreJointCut(perception, config) {
-  const clipped = perception?.subjects?.clippedJoints;
-  const penaltyPerJoint = config.modes.portrait.jointCutPenaltyPerJoint;
-  if (!Array.isArray(clipped) || clipped.length === 0 || !Number.isFinite(penaltyPerJoint)) {
-    return 1;
+function isGroupEdgeClipped(perception, config) {
+  const personCount = perception?.subjects?.personCount ?? 0;
+  const box = perception?.subjects?.primaryBoxNorm;
+  const pc = config?.modes?.portrait;
+  if (
+    personCount < 2 ||
+    !box ||
+    !pc ||
+    !Number.isFinite(box.x) ||
+    !Number.isFinite(box.y) ||
+    !Number.isFinite(box.w)
+  ) {
+    return false;
   }
-  return clamp(1 - clipped.length * penaltyPerJoint, 0, 1);
+  const margin = pc.groupEdgeClipMargin;
+  return box.x <= margin || box.x + box.w >= 1 - margin || box.y <= margin;
+}
+
+function directionalFramingMessage(box, targets, fallbackMessage) {
+  if (
+    !box ||
+    !Number.isFinite(box.x) ||
+    !Number.isFinite(box.w) ||
+    !Array.isArray(targets) ||
+    targets.length === 0
+  ) {
+    return fallbackMessage;
+  }
+  const cx = box.x + box.w / 2;
+  let nearest = targets[0];
+  let minDist = Math.abs(cx - nearest);
+  for (let i = 1; i < targets.length; i += 1) {
+    const dist = Math.abs(cx - targets[i]);
+    if (dist < minDist) {
+      minDist = dist;
+      nearest = targets[i];
+    }
+  }
+  return cx < nearest ? 'Đưa chủ thể sang phải một chút' : 'Đưa chủ thể sang trái một chút';
+}
+
+function scoreJointCut(perception, config) {
+  const pc = config.modes.portrait;
+  const clipped = perception?.subjects?.clippedJoints;
+  const penaltyPerJoint = pc.jointCutPenaltyPerJoint;
+  let penalty = 0;
+  if (Array.isArray(clipped) && clipped.length > 0 && Number.isFinite(penaltyPerJoint)) {
+    penalty += clipped.length * penaltyPerJoint;
+  }
+  if (isGroupEdgeClipped(perception, config) && Number.isFinite(pc.groupEdgeClipPenalty)) {
+    penalty += pc.groupEdgeClipPenalty;
+  }
+  return clamp(1 - penalty, 0, 1);
 }
 
 function scoreFace(perception, config) {
@@ -216,26 +262,41 @@ export const portraitMode = {
       case 'framing':
         return {
           key: 'framing',
-          message: 'Căn chủ thể vào tâm hoặc 1/3',
+          message: directionalFramingMessage(
+            box,
+            pc?.thirdTargets,
+            'Căn chủ thể vào tâm hoặc 1/3'
+          ),
           reason: 'Vị trí người mẫu lệch khung',
           priority,
         };
       case 'headroom': {
         const tooTight = box && Number.isFinite(box.y) && box.y < pc.headroomTarget;
+        const isGroup = (perception?.subjects?.personCount ?? 0) >= 2;
         return {
           key: 'headroom',
-          message: tooTight ? 'Ngửa nhẹ máy thêm khoảng đầu' : 'Hạ nhẹ khung bớt thừa trên đầu',
+          message: tooTight
+            ? isGroup
+              ? 'Ngửa nhẹ máy để không cắt đỉnh đầu nhóm'
+              : 'Ngửa nhẹ máy thêm khoảng đầu'
+            : 'Hạ nhẹ khung bớt thừa trên đầu',
           reason: tooTight ? 'Sát đỉnh đầu quá mức' : 'Thừa khoảng trống trên đầu',
           priority,
         };
       }
-      case 'jointCut':
+      case 'jointCut': {
+        const groupClipped = isGroupEdgeClipped(perception, config);
         return {
           key: 'joint_cut',
-          message: 'Lùi lại để không cắt khớp',
-          reason: 'Khớp tay/chân chạm mép khung',
+          message: groupClipped
+            ? 'Lùi lại để không cắt người ở mép khung'
+            : 'Lùi lại để không cắt khớp',
+          reason: groupClipped
+            ? 'Người trong nhóm quá sát mép khung'
+            : 'Khớp tay/chân chạm mép khung',
           priority,
         };
+      }
       case 'face': {
         const issues = Array.isArray(perception?.subjects?.faceIssues)
           ? perception.subjects.faceIssues
