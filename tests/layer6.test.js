@@ -90,6 +90,42 @@ test('createOnnxScorerAdapter blends model score cleanly and falls back safely',
   assert.ok(Math.abs(res.total - 0.9) < 1e-6);
 });
 
+test('defaultFallbackScorer matches EvaluationEngine scorerFn signature and returns full scores', () => {
+  const config = {
+    scoring: {
+      defaultMode: 'general',
+      horizonGoodDeg: 1.5,
+      horizonZeroDeg: 10,
+      weights: {
+        general: { horizon: 0.35, lighting: 0.35, framing: 0.15, headroom: 0, jointCut: 0, face: 0.15 },
+        portrait: { horizon: 0.15, lighting: 0.25, framing: 0.15, headroom: 0.15, jointCut: 0.15, face: 0.15 },
+      },
+    },
+  };
+
+  // New EvaluationEngine signature: { perception, frameMeta, modeSpec, config, options }
+  const scorerParams = {
+    perception: { geometry: { horizonDeg: 0 } },
+    frameMeta: { timestampMs: 1000 },
+    modeSpec: { id: 'portrait' },
+    config,
+    options: { acceptBacklight: false, poseEnabled: false, isPoseLocked: false },
+  };
+
+  const adapter = createOnnxScorerAdapter();
+  const scores = adapter(scorerParams);
+
+  const expectedKeys = ['horizon', 'lighting', 'framing', 'headroom', 'jointCut', 'face', 'total'];
+  for (const key of expectedKeys) {
+    assert.ok(key in scores, `missing score key: ${key}`);
+    assert.ok(Number.isFinite(scores[key]) && scores[key] >= 0 && scores[key] <= 1, `invalid score: ${key}`);
+  }
+
+  // Bug was `total: 0` because factors/weights were undefined; now total must be > 0.
+  assert.ok(scores.total > 0, `total should be > 0, got ${scores.total}`);
+  assert.ok(scores.total <= 1);
+});
+
 test('PWA PNG icons (192x192, 512x512), manifest.webmanifest, and index.html are valid', () => {
   const i192 = readPngDimensions(new URL('../public/icon-192.png', import.meta.url));
   const i512 = readPngDimensions(new URL('../public/icon-512.png', import.meta.url));

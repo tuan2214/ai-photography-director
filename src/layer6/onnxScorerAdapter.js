@@ -8,6 +8,8 @@
  * Node-safe pure ESM module.
  */
 
+import { computeScores } from '../layer3/scorer.js';
+
 const SCORE_KEYS = ['horizon', 'lighting', 'framing', 'headroom', 'jointCut', 'face'];
 
 function clamp01(value) {
@@ -17,7 +19,14 @@ function clamp01(value) {
   return value;
 }
 
-function defaultFallbackScorer({ factors = {}, weights = {} } = {}) {
+/**
+ * Legacy fallback scorer kept for backward compatibility.
+ * Old signature: `{ factors: { horizon, ... }, weights: { horizon, ... } }`.
+ * Used when callers still pass `{ factors, weights }` (e.g. existing tests).
+ * @param {{ factors?: Record<string, number>, weights?: Record<string, number> }} params
+ * @returns {{ horizon: number, lighting: number, framing: number, headroom: number, jointCut: number, face: number, total: number }}
+ */
+function legacyFallbackScorer({ factors = {}, weights = {} } = {}) {
   const scores = {};
   let weightedSum = 0;
   let totalWeight = 0;
@@ -34,6 +43,46 @@ function defaultFallbackScorer({ factors = {}, weights = {} } = {}) {
 
   scores.total = totalWeight > 0 ? clamp01(weightedSum / totalWeight) : 0;
   return scores;
+}
+
+/**
+ * Default fallback scorer matching `EvaluationEngine.scorerFn` signature.
+ *
+ * New signature: `{ perception, frameMeta, modeSpec, config, options }`.
+ * Delegates to Layer 3 `computeScores` so all six factors plus `total` are
+ * computed strictly from `config.scoring.weights[modeId]`.
+ *
+ * Falls back to the legacy `{ factors, weights }` behaviour when called with
+ * the old shape, and degrades to neutral scores when `config` is incomplete.
+ * @param {{
+ *   perception?: Record<string, any>,
+ *   frameMeta?: Record<string, any> | null,
+ *   modeSpec?: { id: string } | null,
+ *   config?: Record<string, any>,
+ *   options?: Record<string, any>,
+ *   factors?: Record<string, number>,
+ *   weights?: Record<string, number>,
+ * }} params
+ * @returns {{ horizon: number, lighting: number, framing: number, headroom: number, jointCut: number, face: number, total: number }}
+ */
+function defaultFallbackScorer(params = {}) {
+  // New EvaluationEngine signature: { perception, frameMeta, modeSpec, config, options }
+  if (params && (params.perception !== undefined || params.config !== undefined)) {
+    try {
+      return computeScores({
+        perception: params.perception,
+        frameMeta: params.frameMeta ?? null,
+        modeSpec: params.modeSpec ?? null,
+        config: params.config,
+        options: params.options ?? {},
+      });
+    } catch {
+      // config incomplete (e.g. no scoring.weights) -> degrade to neutral legacy scores
+    }
+  }
+
+  // Legacy backward-compatible signature: { factors, weights }
+  return legacyFallbackScorer(params);
 }
 
 /**
