@@ -113,6 +113,34 @@ async function refreshCameraDevices() {
   el.sourceBtn.hidden = availableDevices.length <= 2;
 }
 
+// Đăng ký/dọn listener 'devicechange' để danh sách camera (USB-C Action Cam, …)
+// tự cập nhật khi cắm/rút thiết bị trong lúc app đang mở.
+let deviceChangeListener = null;
+
+function subscribeDeviceChanges() {
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.addEventListener !== 'function') {
+    return; // Môi trường không hỗ trợ mediaDevices / devicechange: bỏ qua an toàn.
+  }
+  if (deviceChangeListener) return; // Đã đăng ký, tránh listener trùng lặp.
+  deviceChangeListener = async () => {
+    await refreshCameraDevices();
+  };
+  navigator.mediaDevices.addEventListener('devicechange', deviceChangeListener);
+}
+
+function unsubscribeDeviceChanges() {
+  if (
+    deviceChangeListener &&
+    navigator.mediaDevices &&
+    typeof navigator.mediaDevices.removeEventListener === 'function'
+  ) {
+    navigator.mediaDevices.removeEventListener('devicechange', deviceChangeListener);
+    deviceChangeListener = null;
+  }
+}
+
+window.addEventListener('beforeunload', unsubscribeDeviceChanges);
+
 function renderRatioButtons(activeRatioId) {
   const config = core.getConfig();
   if (!config) return;
@@ -274,6 +302,7 @@ el.startBtn.addEventListener('click', async () => {
   core.applyViewportRatio();
   resizeCanvas();
   await refreshCameraDevices();
+  subscribeDeviceChanges();
   ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
 });
 
