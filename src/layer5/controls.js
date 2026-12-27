@@ -47,6 +47,10 @@ export function createControlsUI({ rootEl, uiConfig }) {
           <button id="debug-btn" class="pill-btn" type="button" aria-pressed="false">Debug</button>
           <button id="blind-test-btn" class="pill-btn pill-accent" type="button">Blind Test</button>
         </div>
+        <div id="status-pill" class="status-pill" hidden>Sẵn sàng</div>
+        <button id="update-banner" class="update-banner" type="button" hidden>
+          Có bản mới, bấm để tải
+        </button>
         <button id="update-banner" class="update-banner" type="button" hidden>
           Có bản mới, bấm để tải
         </button>
@@ -99,6 +103,7 @@ export function createControlsUI({ rootEl, uiConfig }) {
     blindTestBtn: rootEl.querySelector('#blind-test-btn'),
     updateBanner: rootEl.querySelector('#update-banner'),
     debugPanel: rootEl.querySelector('#debug-panel'),
+    statusPill: rootEl.querySelector('#status-pill'),
     guidancePill: rootEl.querySelector('#guidance-pill'),
     guidanceDot: rootEl.querySelector('#guidance-dot'),
     guidanceText: rootEl.querySelector('#guidance-text'),
@@ -182,6 +187,44 @@ export function createControlsUI({ rootEl, uiConfig }) {
     el.guidancePill.hidden = true;
   }
 
+  function fmtSkyLabel(skyType) {
+    const map = { day: 'Ngày', sunset: 'Hoàng hôn', night: 'Đêm', none: 'Không' };
+    return map[String(skyType)] || 'Không';
+  }
+
+  function fmtSceneContext(sceneContext) {
+    const map = {
+      general: 'Trung tính',
+      landscape_outdoor: 'Phong cảnh ngoài trời',
+      person_solo: 'Một người',
+      person_group: 'Nhóm người',
+      food_only: 'Chỉ món ăn',
+      food_with_diner_bg: 'Món ăn + nền quán',
+      person_with_food: 'Người + món ăn',
+    };
+    return map[String(sceneContext)] || String(sceneContext);
+  }
+
+  function updateStatusPill(snapshot) {
+    if (!snapshot) {
+      el.statusPill.hidden = true;
+      return;
+    }
+    const { evaluation } = snapshot;
+    const ready = Boolean(
+      evaluation &&
+        evaluation.frameReady &&
+        (evaluation.phase === 'READY_TO_SHOOT' || evaluation.phase === 'POSE_LOCKED')
+    );
+    if (ready) {
+      el.statusPill.hidden = false;
+      el.statusPill.textContent = 'Sẵn sàng';
+      el.statusPill.className = 'status-pill is-ready';
+    } else {
+      el.statusPill.hidden = true;
+    }
+  }
+
   function updateDebugPanel(snapshot, core, notes = {}) {
     if (el.debugPanel.hidden || !snapshot) return;
     const config = core.getConfig();
@@ -198,8 +241,15 @@ export function createControlsUI({ rootEl, uiConfig }) {
         : 'N/A';
 
     const imuLine = imu?.hasImu
-      ? `IMU Roll: <strong>${imu.smoothRollDeg.toFixed(1)}°</strong> ${imu.isLevelLocked ? '(Đạt ✓)' : '(Nghiêng)'} | Pitch: ${imu.pitchDeg.toFixed(1)}° (${escapeHtml(imu.cameraAngleGroup)}) | Shake: ${imu.shakeScore.toFixed(2)}`
+      ? `IMU Roll: <strong>${imu.smoothRollDeg.toFixed(1)}°</strong> ${imu.isLevelLocked ? '(Đạt ✓)' : '(Nghiêng)'} | Pitch: ${imu.pitchDeg.toFixed(1)}° (${escapeHtml(
+          imu.cameraAngleGroup === 'Urban' ? 'Rối nhà/cột' : imu.cameraAngleGroup
+        )}) | Shake: ${imu.shakeScore.toFixed(2)}`
       : 'IMU: không có cảm biến thật (desktop)';
+
+    const sceneDiag = perception?.sceneDiagnostics;
+    const skyLabel = sceneDiag ? fmtSkyLabel(sceneDiag.skyType) : '—';
+    const sceneLabel = sceneDiag ? fmtSceneContext(sceneDiag.sceneContext) : '—';
+    const foodLabel = sceneDiag && sceneDiag.foodBoxNorm ? 'Có' : '—';
 
     const targetHz = config ? Math.round(1000 / config.loop.analysisIntervalMs) : 5;
     const perfLine = `Vẽ: <strong>${metrics.renderFps} FPS</strong> | Phân tích: ${metrics.lastAnalysisMs.toFixed(1)} ms (${targetHz} Hz, #${metrics.analysisCount})`;
@@ -209,6 +259,9 @@ export function createControlsUI({ rootEl, uiConfig }) {
       `<div>Tỉ lệ: <strong>${escapeHtml(cam?.aspectRatio ?? '—')}</strong> | Zoom: ${cam?.zoomFactor ?? 1}× (${escapeHtml(cam?.zoomMode ?? 'css')})</div>`,
       `<div>Res: <strong>${videoRes}</strong> (${fps}) | Max: ${maxCaps}</div>`,
       `<div>${imuLine}</div>`,
+      `<div>Trời: <strong>${escapeHtml(skyLabel)}</strong> | Bối cảnh: <strong>${escapeHtml(
+        sceneLabel
+      )}</strong> | Món ăn: ${escapeHtml(foodLabel)}</div>`,
       `<div>${perfLine}</div>`,
     ];
 
@@ -308,6 +361,7 @@ export function createControlsUI({ rootEl, uiConfig }) {
     }
 
     updateGuidancePill(snapshot, uiState);
+    updateStatusPill(snapshot);
     updateDebugPanel(snapshot, core, notes);
   }
 

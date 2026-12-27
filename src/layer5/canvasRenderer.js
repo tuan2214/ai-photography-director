@@ -82,6 +82,72 @@ export const DEFAULT_UI_CONFIG = Object.freeze({
     storageKey: 'ai_photo_director_layer6_v1',
     defaultTestRatio: 0.2,
   },
+  visualGuides: {
+    grid13: {
+      strokeStyle: 'rgba(255, 255, 255, 0.30)',
+      shadowStyle: 'rgba(0, 0, 0, 0.35)',
+      lineWidth: 1,
+      shadowExtraWidth: 1,
+    },
+    horizon: {
+      detectedColor: 'rgba(255, 255, 255, 0.55)',
+      targetColor: '#22c55e',
+      chevronColor: 'rgba(255, 255, 255, 0.90)',
+      lineWidth: 2,
+      chevronSizeRatio: 0.05,
+      chevronMarginRatio: 0.10,
+    },
+    sun: {
+      ringColor: 'rgba(255, 183, 77, 0.85)',
+      dotColor: '#fbbf24',
+      ringLineWidth: 3,
+      dotRadiusRatio: 0.014,
+      targetPointColor: 'rgba(255, 255, 255, 0.90)',
+    },
+    foreground: {
+      zoneColor: 'rgba(255, 255, 255, 0.25)',
+      zoneHeightRatio: 0.10,
+      zoneBottomRatio: 0.90,
+    },
+    subject: {
+      foodColor: 'rgba(251, 191, 36, 0.90)',
+      personColor: 'rgba(255, 255, 255, 0.90)',
+      groupColor: 'rgba(255, 255, 255, 0.90)',
+      alignedColor: '#22c55e',
+      clippedColor: 'rgba(255, 87, 87, 0.95)',
+      cornerLenRatio: 0.06,
+      lineWidth: 3,
+      shadowExtraPx: 2,
+      shadowColor: 'rgba(0, 0, 0, 0.55)',
+    },
+    targetPoint: {
+      crosshairColor: 'rgba(255, 255, 255, 0.90)',
+      dotColor: 'rgba(255, 255, 255, 0.85)',
+      crossSizeRatio: 0.035,
+      dotRadiusRatio: 0.012,
+      crossLineWidth: 2.5,
+    },
+    pitchBar: {
+      color: 'rgba(255, 255, 255, 0.90)',
+      shadowColor: 'rgba(0, 0, 0, 0.55)',
+      barWidthRatio: 0.025,
+      barMaxHeightRatio: 0.22,
+      tickColor: 'rgba(255, 255, 255, 0.60)',
+      marginLeftRatio: 0.025,
+      bottomInsetRatio: 0.12,
+      lockedColor: '#22c55e',
+    },
+    statusPill: {
+      color: '#22c55e',
+      shadowColor: 'rgba(0, 0, 0, 0.55)',
+      bgColor: 'rgba(20, 83, 45, 0.72)',
+      textColor: '#ffffff',
+      fontSize: '0.78rem',
+      paddingX: 10,
+      paddingY: 6,
+      borderRadius: 999,
+    },
+  },
 });
 
 function mergeUiConfig(custom) {
@@ -95,6 +161,7 @@ function mergeUiConfig(custom) {
     arrows: { ...DEFAULT_UI_CONFIG.arrows, ...(custom.arrows || {}) },
     poseOverlay: { ...DEFAULT_UI_CONFIG.poseOverlay, ...(custom.poseOverlay || {}) },
     blindTest: { ...DEFAULT_UI_CONFIG.blindTest, ...(custom.blindTest || {}) },
+    visualGuides: { ...DEFAULT_UI_CONFIG.visualGuides, ...(custom.visualGuides || {}) },
   };
 }
 
@@ -580,6 +647,353 @@ export function createCanvasRenderer({
     context.restore();
   }
 
+  /* ======================== Visual Guides (Wave 3) ======================== */
+
+  /**
+   * Double-Stroke helper: draw a line with a thick dark shadow underneath and a
+   * crisp luminous stroke on top.
+   */
+  function drawDoubleStrokeLine(x1, y1, x2, y2, strokeStyle, lineWidth, shadowExtraPx = 2) {
+    context.save();
+    context.beginPath();
+    context.moveTo(x1, y1);
+    context.lineTo(x2, y2);
+    context.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+    context.lineWidth = lineWidth + shadowExtraPx;
+    context.stroke();
+    context.restore();
+
+    context.save();
+    context.beginPath();
+    context.moveTo(x1, y1);
+    context.lineTo(x2, y2);
+    context.strokeStyle = strokeStyle;
+    context.lineWidth = lineWidth;
+    context.stroke();
+    context.restore();
+  }
+
+  function drawRuleOfThirdsGrid(width, height, grid) {
+    const g = cfg.visualGuides.grid13;
+    const thirdsX = (grid && Array.isArray(grid.thirdsX) ? grid.thirdsX : [1 / 3, 2 / 3]).filter(
+      (v) => Number.isFinite(v)
+    );
+    const thirdsY = (grid && Array.isArray(grid.thirdsY) ? grid.thirdsY : [1 / 3, 2 / 3]).filter(
+      (v) => Number.isFinite(v)
+    );
+
+    context.save();
+    context.lineCap = 'square';
+    for (const x of thirdsX) {
+      const nx = Math.round(width * x);
+      drawDoubleStrokeLine(nx, 0, nx, height, g.strokeStyle, g.lineWidth, g.shadowExtraWidth);
+    }
+    for (const y of thirdsY) {
+      const ny = Math.round(height * y);
+      drawDoubleStrokeLine(0, ny, width, ny, g.strokeStyle, g.lineWidth, g.shadowExtraWidth);
+    }
+    context.restore();
+  }
+
+  function drawHorizonGuide(width, height, horizonGuide) {
+    const h = cfg.visualGuides.horizon;
+    if (!horizonGuide) return;
+
+    const { detectedYNorm, targetYNorm, aligned, direction, detectedAngleDeg } = horizonGuide;
+    const detectedY = Number.isFinite(detectedYNorm) ? height * detectedYNorm : null;
+    const targetY = Number.isFinite(targetYNorm) ? height * targetYNorm : null;
+
+    context.save();
+    context.lineCap = 'round';
+
+    // Vạch snap chân trời (target) — đổi xanh khi aligned
+    if (Number.isFinite(targetY)) {
+      const color = aligned === true ? h.targetColor : h.detectedColor;
+      drawDoubleStrokeLine(0, targetY, width, targetY, color, h.lineWidth);
+    }
+
+    // Đường chân trời thực (detected) xoay theo detectedAngleDeg, vẽ ngắn quanh giữa
+    if (Number.isFinite(detectedY) && Number.isFinite(detectedAngleDeg)) {
+      const cx = width / 2;
+      const len = Math.min(width, height) * 0.5;
+      context.save();
+      context.translate(cx, detectedY);
+      context.rotate((detectedAngleDeg * Math.PI) / 180);
+      drawDoubleStrokeLine(-len, 0, len, 0, h.detectedColor, h.lineWidth);
+      context.restore();
+    }
+
+    // Mũi tên chevron hướng ngước/hạ (direction)
+    if (direction === 'up' || direction === 'down') {
+      const size = Math.min(width, height) * h.chevronSizeRatio;
+      const marginY = height * h.chevronMarginRatio;
+      const cx = width / 2;
+      const cy = direction === 'up' ? marginY : height - marginY;
+      const angle = direction === 'up' ? -Math.PI / 2 : Math.PI / 2;
+
+      const traceChevron = () => {
+        context.beginPath();
+        context.moveTo(-size * 0.55, -size * 0.8);
+        context.lineTo(size * 0.45, 0);
+        context.lineTo(-size * 0.55, size * 0.8);
+        context.stroke();
+      };
+
+      context.save();
+      context.translate(cx, cy);
+      context.rotate(angle);
+      context.lineCap = 'round';
+      context.lineJoin = 'round';
+
+      context.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+      context.lineWidth = h.lineWidth + 2;
+      traceChevron();
+
+      context.strokeStyle = h.chevronColor;
+      context.lineWidth = h.lineWidth;
+      traceChevron();
+
+      context.restore();
+    }
+
+    context.restore();
+  }
+
+  function drawSunGuide(width, height, sunGuide) {
+    const s = cfg.visualGuides.sun;
+    if (!sunGuide) return;
+    const { currentNorm, targetNorm } = sunGuide;
+    const cur = currentNorm && Number.isFinite(currentNorm.x) && Number.isFinite(currentNorm.y);
+    const tgt = targetNorm && Number.isFinite(targetNorm.x) && Number.isFinite(targetNorm.y);
+    if (!cur && !tgt) return;
+
+    context.save();
+    context.lineCap = 'round';
+
+    if (cur) {
+      const cx = width * currentNorm.x;
+      const cy = height * currentNorm.y;
+      const r = Math.min(width, height) * (Number.isFinite(currentNorm.radiusNorm)
+        ? currentNorm.radiusNorm
+        : s.dotRadiusRatio);
+      // Vòng mặt trời
+      context.save();
+      context.beginPath();
+      context.arc(cx, cy, r, 0, 2 * Math.PI);
+      context.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+      context.lineWidth = s.ringLineWidth + 2;
+      context.stroke();
+      context.restore();
+
+      context.save();
+      context.beginPath();
+      context.arc(cx, cy, r, 0, 2 * Math.PI);
+      context.strokeStyle = s.ringColor;
+      context.lineWidth = s.ringLineWidth;
+      context.stroke();
+      context.restore();
+
+      // Điểm mạnh
+      context.save();
+      context.beginPath();
+      context.arc(cx, cy, r * 0.45, 0, 2 * Math.PI);
+      context.fillStyle = s.dotColor;
+      context.fill();
+      context.restore();
+    }
+
+    // Điểm mục tiêu 1/3 (nếu có)
+    if (tgt) {
+      const tx = width * targetNorm.x;
+      const ty = height * targetNorm.y;
+      const r = Math.min(width, height) * s.dotRadiusRatio * 0.5;
+      context.save();
+      context.beginPath();
+      context.arc(tx, ty, r, 0, 2 * Math.PI);
+      context.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+      context.lineWidth = 2;
+      context.stroke();
+      context.restore();
+
+      context.save();
+      context.beginPath();
+      context.arc(tx, ty, r, 0, 2 * Math.PI);
+      context.strokeStyle = s.targetPointColor;
+      context.lineWidth = 1.5;
+      context.stroke();
+      context.restore();
+    }
+
+    context.restore();
+  }
+
+  function drawForegroundCue(width, height, foregroundCue) {
+    const f = cfg.visualGuides.foreground;
+    if (!foregroundCue || foregroundCue.needsForeground !== true) return;
+
+    const zoneYStart = Number.isFinite(foregroundCue.zoneYStart)
+      ? height * foregroundCue.zoneYStart
+      : height * f.zoneBottomRatio;
+    const zoneH = Math.min(height * f.zoneHeightRatio, height - zoneYStart);
+    if (zoneH <= 0) return;
+
+    context.save();
+    context.beginPath();
+    context.rect(0, zoneYStart, width, zoneH);
+    context.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    context.fill();
+    context.strokeStyle = f.zoneColor;
+    context.lineWidth = 2;
+    context.stroke();
+    context.restore();
+  }
+
+  function _subjectColorFor(role, aligned, clipped, subjCfg) {
+    if (clipped === true) return subjCfg.clippedColor;
+    if (aligned === true) return subjCfg.alignedColor;
+    switch (role) {
+      case 'food':
+        return subjCfg.foodColor;
+      case 'group':
+        return subjCfg.groupColor;
+      case 'person':
+      default:
+        return subjCfg.personColor;
+    }
+  }
+
+  function drawCornerBracket(x, y, w, h, color, lineWidth, cornerLen, shadowExtraPx = 2) {
+    // Top-left
+    drawDoubleStrokeLine(x, y + cornerLen, x, y, color, lineWidth, shadowExtraPx);
+    drawDoubleStrokeLine(x, y, x + cornerLen, y, color, lineWidth, shadowExtraPx);
+    // Top-right
+    drawDoubleStrokeLine(x + w - cornerLen, y, x + w, y, color, lineWidth, shadowExtraPx);
+    drawDoubleStrokeLine(x + w, y, x + w, y + cornerLen, color, lineWidth, shadowExtraPx);
+    // Bottom-left
+    drawDoubleStrokeLine(x, y + h - cornerLen, x, y + h, color, lineWidth, shadowExtraPx);
+    drawDoubleStrokeLine(x, y + h, x + cornerLen, y + h, color, lineWidth, shadowExtraPx);
+    // Bottom-right
+    drawDoubleStrokeLine(x + w - cornerLen, y + h, x + w, y + h, color, lineWidth, shadowExtraPx);
+    drawDoubleStrokeLine(x + w, y + h - cornerLen, x + w, y + h, color, lineWidth, shadowExtraPx);
+  }
+
+  function drawSubjectBoxes(width, height, subjectBoxes) {
+    const subj = cfg.visualGuides.subject;
+    if (!Array.isArray(subjectBoxes) || subjectBoxes.length === 0) return;
+
+    context.save();
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+
+    for (const sb of subjectBoxes) {
+      if (!sb || !sb.box || !Number.isFinite(sb.box.x) || !Number.isFinite(sb.box.y)) continue;
+      const bx = width * sb.box.x;
+      const by = height * sb.box.y;
+      const bw = width * sb.box.w;
+      const bh = height * sb.box.h;
+      if (bw <= 0 || bh <= 0) continue;
+
+      const color = _subjectColorFor(sb.role, sb.aligned, sb.clipped, subj);
+      const cornerLen = Math.min(width, height) * subj.cornerLenRatio;
+      drawCornerBracket(bx, by, bw, bh, color, subj.lineWidth, cornerLen, subj.shadowExtraPx);
+    }
+
+    context.restore();
+  }
+
+  function drawTargetPoint(width, height, targetPointNorm, mode) {
+    const tp = cfg.visualGuides.targetPoint;
+    if (!targetPointNorm || !Number.isFinite(targetPointNorm.x) || !Number.isFinite(targetPointNorm.y)) return;
+
+    const cx = width * targetPointNorm.x;
+    const cy = height * targetPointNorm.y;
+    const crossSize = Math.min(width, height) * tp.crossSizeRatio;
+    const dotRadius = Math.min(width, height) * tp.dotRadiusRatio;
+
+    context.save();
+    context.lineCap = 'round';
+
+    // Dấu cộng tâm ngắm ở chế độ food, chấm nhỏ ở chế độ khác
+    if (mode === 'food') {
+      drawDoubleStrokeLine(
+        cx - crossSize, cy, cx + crossSize, cy, tp.crosshairColor, tp.crossLineWidth, 2
+      );
+      drawDoubleStrokeLine(
+        cx, cy - crossSize, cx, cy + crossSize, tp.crosshairColor, tp.crossLineWidth, 2
+      );
+    } else {
+      context.beginPath();
+      context.arc(cx, cy, dotRadius * 0.6, 0, 2 * Math.PI);
+      context.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      context.fill();
+      context.beginPath();
+      context.arc(cx, cy, dotRadius * 0.6, 0, 2 * Math.PI);
+      context.fillStyle = tp.dotColor;
+      context.fill();
+    }
+
+    context.restore();
+  }
+
+  function drawPitchBar(width, height, pitchGuide) {
+    const p = cfg.visualGuides.pitchBar;
+    if (!pitchGuide || pitchGuide.inFlatLay !== true) return;
+    const { pitchDeg, targetPitchDeg, aligned } = pitchGuide;
+    if (!Number.isFinite(pitchDeg) || !Number.isFinite(targetPitchDeg)) return;
+
+    const barW = Math.min(width, height) * p.barWidthRatio;
+    const barMaxH = Math.min(width, height) * p.barMaxHeightRatio;
+    const marginX = width * p.marginLeftRatio;
+    const bottomY = height * (1 - p.bottomInsetRatio);
+
+    // Tỷ lệ cao nhất tại targetPitchDeg (45 hoặc 90)
+    const scale = Math.min(1, Math.abs(pitchDeg) / Math.max(targetPitchDeg, 1));
+    const barH = barMaxH * scale;
+    const barX = marginX;
+    const barY = bottomY - barH;
+
+    context.save();
+    context.lineCap = 'round';
+
+    // Nét nền
+    context.save();
+    context.beginPath();
+    context.rect(barX, bottomY - barMaxH, barW, barMaxH);
+    context.fillStyle = 'rgba(0, 0, 0, 0.35)';
+    context.fill();
+    context.restore();
+
+    // Thanh chính
+    const color = aligned === true ? p.lockedColor : p.color;
+    context.save();
+    context.beginPath();
+    context.rect(barX, barY, barW, barH);
+    context.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    context.fill();
+    context.restore();
+
+    context.save();
+    context.beginPath();
+    context.rect(barX, barY, barW, barH);
+    context.fillStyle = color;
+    context.fill();
+    context.restore();
+
+    // Tick markers cho target
+    const tickLen = Math.min(width, height) * 0.02;
+    const tickY = bottomY - barMaxH * (Math.abs(targetPitchDeg) / Math.max(targetPitchDeg, 1));
+    context.save();
+    context.beginPath();
+    context.moveTo(barX - 4, tickY);
+    context.lineTo(barX + barW + 4, tickY);
+    context.strokeStyle = p.tickColor;
+    context.lineWidth = 2;
+    context.stroke();
+    context.restore();
+
+    context.restore();
+  }
+
   function render({
     timestamp = 0,
     imuState = null,
@@ -588,6 +1002,7 @@ export function createCanvasRenderer({
     poseFeedback = null,
     config = null,
     options = {},
+    visualGuides = null,
   } = {}) {
     if (!context) return;
     const width = canvasEl?.clientWidth || logicalWidth || canvasEl?.width || 0;
@@ -607,6 +1022,36 @@ export function createCanvasRenderer({
     }
 
     drawLevelBar(width, height, imuState, config);
+
+    // --- Wave 3 Visual Guides overlay (safe when null/undefined) ---
+    const vg = visualGuides || {};
+    const mode = vg.mode || (evaluation ? evaluation.mode : null);
+    const grid = vg.grid || null;
+    const horizonGuide = vg.horizonGuide || null;
+    const sunGuide = vg.sunGuide || null;
+    const foregroundCue = vg.foregroundCue || null;
+    const subjectBoxes = vg.subjectBoxes || null;
+    const targetPointNorm = vg.targetPointNorm || null;
+    const pitchGuide = vg.pitchGuide || null;
+
+    // Lưới 1/3 từ visualGuides (ưu tiên) nếu có, ngầm định giữ lưới cũ nếu tắt
+    if (vg.grid !== undefined && options.showGrid !== false) {
+      drawRuleOfThirdsGrid(width, height, grid);
+    }
+
+    // Phong cảnh: vạch snap chân trời, đường chân trời thực, chevron, mặt trời, tiền cảnh
+    drawHorizonGuide(width, height, horizonGuide);
+    drawSunGuide(width, height, sunGuide);
+    drawForegroundCue(width, height, foregroundCue);
+
+    // Món ăn / người / nhóm: khung góc
+    drawSubjectBoxes(width, height, subjectBoxes);
+
+    // Điểm mục tiêu
+    drawTargetPoint(width, height, targetPointNorm, mode);
+
+    // Thanh góc nghiêng 45°/90° (chỉ food + flat-lay)
+    drawPitchBar(width, height, pitchGuide);
 
     // Spec §4.2: strictly gate pose silhouette to Phase 2/3 (POSE_GUIDANCE / POSE_LOCKED).
     const isPoseActive =

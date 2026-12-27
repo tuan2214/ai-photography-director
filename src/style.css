@@ -245,6 +245,35 @@ body {
   pointer-events: auto;
 }
 
+/* ---------- Compact status pill (top center) ---------- */
+.status-pill {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px var(--status-pill-padding-x, 10px);
+  border-radius: var(--status-pill-border-radius, 999px);
+  background: var(--status-pill-bg, rgba(20, 83, 45, 0.72));
+  color: var(--status-pill-text, #ffffff);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  font-size: var(--status-pill-font-size, 0.78rem);
+  font-weight: 700;
+  pointer-events: none;
+  z-index: 7;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  white-space: nowrap;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+.status-pill.is-ready {
+  background: var(--status-pill-bg-ready, rgba(34, 197, 94, 0.85));
+  border-color: rgba(34, 197, 94, 0.65);
+  color: #ffffff;
+}
+.status-pill[hidden] {
+  display: none !important;
+}
+
 /* ---------- Collapsible Debug Panel ---------- */
 .debug-panel {
   position: absolute;

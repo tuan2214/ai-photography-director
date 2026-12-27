@@ -57,6 +57,83 @@ const core = createDirectorCore({
   rulesUrl: '/rules/video-rules.json',
   onRenderFrame: (frame) => {
     if (el.cameraStage.hidden) return;
+
+    // Xây dựng visualGuides cho Layer 5 từ dữ liệu lõi đã có (không sửa src/core).
+    const { perception, evaluation, frameMeta, config } = frame;
+    const mode = evaluation ? evaluation.mode : null;
+    const modeCfg = config?.modes?.[mode] || config?.modes?.general || {};
+    const thirdTargets = Array.isArray(modeCfg.thirdTargets) && modeCfg.thirdTargets.length > 0
+      ? modeCfg.thirdTargets
+      : [0.3333, 0.6667];
+
+    const g = perception?.geometry;
+    const s = perception?.subjects;
+    const sceneDiag = perception?.sceneDiagnostics;
+
+    const horizonDeg = g?.horizonDeg;
+    const horizonYNorm = g?.horizonYNorm;
+    const detectedAngleDeg = g?.horizonRollDeg ?? g?.horizonDeg;
+    const horizonSource = g?.horizonSource;
+    const horizonScore = evaluation?.scores?.horizon;
+    const horizonAligned = Number.isFinite(horizonScore) ? horizonScore >= 0.8 : null;
+
+    const primaryBox = s?.primaryBoxNorm;
+    let targetPointNorm = null;
+    if (primaryBox && Number.isFinite(primaryBox.x) && Number.isFinite(primaryBox.y) && Number.isFinite(primaryBox.w) && Number.isFinite(primaryBox.h)) {
+      targetPointNorm = {
+        x: primaryBox.x + primaryBox.w / 2,
+        y: primaryBox.y + primaryBox.h / 2,
+      };
+    }
+
+    const subjectBoxes = [];
+    if (primaryBox) {
+      subjectBoxes.push({
+        role: s?.foodBoxNorm ? 'food' : 'person',
+        box: primaryBox,
+        aligned: s?.primaryAligned === true || horizonAligned === true,
+        clipped: Array.isArray(s?.clippedJoints) && s.clippedJoints.length > 0,
+      });
+    }
+
+    const visualGuides = {
+      mode,
+      sceneContext: sceneDiag?.sceneContext || null,
+      grid: { thirdsX: thirdTargets, thirdsY: thirdTargets },
+      horizonGuide: Number.isFinite(horizonYNorm)
+        ? {
+            detectedYNorm: horizonYNorm,
+            targetYNorm: horizonYNorm,
+            detectedAngleDeg,
+            horizonSource,
+            aligned: horizonAligned,
+            direction: horizonDeg !== null && horizonDeg !== undefined && Math.abs(horizonDeg) > 1.5
+              ? (horizonDeg > 0 ? 'down' : 'up')
+              : null,
+          }
+        : null,
+      sunGuide: sceneDiag?.sunPointNorm
+        ? {
+            currentNorm: sceneDiag.sunPointNorm,
+            targetNorm: { x: thirdTargets[0], y: 0.5 },
+            aligned: sceneDiag.sunPointNorm.aligned === true,
+          }
+        : null,
+      foregroundCue: sceneDiag?.needsForeground === true
+        ? { needsForeground: true, zoneYStart: 0.85 }
+        : null,
+      subjectBoxes: subjectBoxes.length > 0 ? subjectBoxes : null,
+      targetPointNorm,
+      pitchGuide: sceneDiag?.pitchDeg !== undefined
+        ? {
+            pitchDeg: sceneDiag.pitchDeg,
+            targetPitchDeg: 45,
+            aligned: sceneDiag.pitchAligned === true,
+            inFlatLay: sceneDiag.inFlatLay === true,
+          }
+        : null,
+    };
+
     renderer.render({
       timestamp: frame.timestamp,
       imuState: frame.imuState,
@@ -68,6 +145,7 @@ const core = createDirectorCore({
         showGrid: uiState.showGrid,
         guidanceHidden: uiState.guidanceHidden,
       },
+      visualGuides,
     });
   },
   onUpdate: (snapshot) => {

@@ -68,5 +68,72 @@
     "targetPairs": 200,
     "storageKey": "ai_photo_director_layer6_v1",
     "defaultTestRatio": 0.2
+  },
+  "visualGuides": {
+    "grid13": {
+      "strokeStyle": "rgba(255, 255, 255, 0.30)",
+      "shadowStyle": "rgba(0, 0, 0, 0.35)",
+      "lineWidth": 1,
+      "shadowExtraWidth": 1
+    },
+    "horizon": {
+      "detectedColor": "rgba(255, 255, 255, 0.55)",
+      "targetColor": "#22c55e",
+      "targetColorAligned": "#22c55e",
+      "chevronColor": "rgba(255, 255, 255, 0.90)",
+      "lineWidth": 2,
+      "chevronSizeRatio": 0.05,
+      "chevronMarginRatio": 0.10
+    },
+    "sun": {
+      "ringColor": "rgba(255, 183, 77, 0.85)",
+      "dotColor": "#fbbf24",
+      "ringLineWidth": 3,
+      "dotRadiusRatio": 0.014,
+      "targetPointColor": "rgba(255, 255, 255, 0.90)"
+    },
+    "foreground": {
+      "zoneColor": "rgba(255, 255, 255, 0.25)",
+      "zoneHeightRatio": 0.10,
+      "zoneBottomRatio": 0.90
+    },
+    "subject": {
+      "foodColor": "rgba(251, 191, 36, 0.90)",
+      "personColor": "rgba(255, 255, 255, 0.90)",
+      "groupColor": "rgba(255, 255, 255, 0.90)",
+      "alignedColor": "#22c55e",
+      "clippedColor": "rgba(255, 87, 87, 0.95)",
+      "cornerLenRatio": 0.06,
+      "lineWidth": 3,
+      "shadowExtraPx": 2,
+      "shadowColor": "rgba(0, 0, 0, 0.55)"
+    },
+    "targetPoint": {
+      "crosshairColor": "rgba(255, 255, 255, 0.90)",
+      "dotColor": "rgba(255, 255, 255, 0.85)",
+      "crossSizeRatio": 0.035,
+      "dotRadiusRatio": 0.012,
+      "crossLineWidth": 2.5
+    },
+    "pitchBar": {
+      "color": "rgba(255, 255, 255, 0.90)",
+      "shadowColor": "rgba(0, 0, 0, 0.55)",
+      "barWidthRatio": 0.025,
+      "barMaxHeightRatio": 0.22,
+      "tickColor": "rgba(255, 255, 255, 0.60)",
+      "marginLeftRatio": 0.025,
+      "bottomInsetRatio": 0.12,
+      "lockedColor": "#22c55e"
+    },
+    "statusPill": {
+      "color": "#22c55e",
+      "shadowColor": "rgba(0, 0, 0, 0.55)",
+      "bgColor": "rgba(20, 83, 45, 0.72)",
+      "textColor": "#ffffff",
+      "fontSize": "0.78rem",
+      "paddingX": 10,
+      "paddingY": 6,
+      "borderRadius": 999
+    }
   }
 }
