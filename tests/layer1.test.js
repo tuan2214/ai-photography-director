@@ -271,6 +271,432 @@ test('CameraController preserves active stream and state on flipCamera/selectDev
   }
 });
 
+function createCameraTestEnv({ devices, getUserMediaImpl, trackStopEmitsEnded = false }) {
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const tracks = [];
+  const makeStream = (facingMode, deviceId, label) => {
+    const listeners = new Map();
+    const track = {
+      stopped: false,
+      stopCount: 0,
+      label,
+      deviceId,
+      facingMode,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      async emitEnded(targetOverride) {
+        const set = listeners.get('ended');
+        if (!set) return;
+        const event = { type: 'ended', target: targetOverride === undefined ? track : targetOverride };
+        for (const fn of Array.from(set)) {
+          await fn(event);
+        }
+      },
+      getEndedListenerCount() {
+        return listeners.get('ended')?.size || 0;
+      },
+      stop() {
+        this.stopped = true;
+        this.stopCount += 1;
+        if (trackStopEmitsEnded) {
+          const set = listeners.get('ended');
+          if (set) {
+            for (const fn of Array.from(set)) {
+              fn({ type: 'ended', target: track });
+            }
+          }
+        }
+      },
+      getSettings: () => (
+        deviceId === undefined
+          ? { facingMode, width: 1920, height: 1080, frameRate: 30 }
+          : { facingMode, deviceId, width: 1920, height: 1080, frameRate: 30 }
+      ),
+      getCapabilities: () => ({ width: { max: 1920 }, height: { max: 1080 } }),
+    };
+    tracks.push(track);
+    return { getVideoTracks: () => [track], getTracks: () => [track] };
+  };
+
+  const mockNav = {
+    mediaDevices: {
+      enumerateDevices: async () => devices,
+      getUserMedia: (constraints) => getUserMediaImpl(constraints, makeStream),
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  };
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: mockNav });
+
+  const restore = () => {
+    if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
+    else delete globalThis.navigator;
+  };
+  return { tracks, restore };
+}
+
+test('CameraController retries single-ISP NotReadableError and AbortError after stopping previous track without double-stop or firing onTrackEnded', async () => {
+  const events = [];
+  let failOnceError = null;
+  let requestedCalls = 0;
+
+  const env = createCameraTestEnv({
+    trackStopEmitsEnded: true,
+    devices: [
+      { kind: 'videoinput', deviceId: 'rear-1', label: 'Back Camera' },
+      { kind: 'videoinput', deviceId: 'front-1', label: 'Front Camera' },
+    ],
+    getUserMediaImpl: async ({ video }, makeStream) => {
+      requestedCalls += 1;
+      const fm = video?.facingMode?.ideal || 'environment';
+      if (failOnceError) {
+        const err = failOnceError;
+        failOnceError = null;
+        events.push(`gum:${fm}:fail:${err.name}`);
+        throw err;
+      }
+      events.push(`gum:${fm}:ok`);
+      const stream = makeStream(fm, fm === 'user' ? 'front-1' : 'rear-1', fm === 'user' ? 'Front Camera' : 'Back Camera');
+      const track = stream.getVideoTracks()[0];
+      const origStop = track.stop.bind(track);
+      track.stop = () => {
+        events.push(`stop:${track.deviceId}`);
+        origStop();
+      };
+      return stream;
+    },
+  });
+
+  try {
+    const testConfig = {
+      ...config,
+      camera: { ...config.camera, singleIspRetryDelayMs: 15 },
+    };
+    const videoEl = { videoWidth: 1920, videoHeight: 1080, style: {}, srcObject: null, play: async () => {} };
+    const cam = new CameraController({ videoEl, config: testConfig });
+    const endedEvents = [];
+    cam.onTrackEnded((ev) => endedEvents.push(ev));
+
+    await cam.start();
+    assert.equal(cam.getState().cameraResetSeq, 0);
+    assert.equal(env.tracks[0].getEndedListenerCount(), 1);
+
+    // Flip rear -> front hits NotReadableError first, stops rear-1, waits retry delay, retries and succeeds
+    failOnceError = Object.assign(new Error('Device busy'), { name: 'NotReadableError' });
+    const startMs = Date.now();
+    const flipped = await cam.flipCamera();
+    const elapsedMs = Date.now() - startMs;
+
+    assert.deepEqual(events.slice(1), ['gum:user:fail:NotReadableError', 'stop:rear-1', 'gum:user:ok']);
+    assert.ok(elapsedMs >= 10, `expected single-ISP delay wait, got ${elapsedMs}ms`);
+    assert.equal(env.tracks[0].stopCount, 1);
+    assert.equal(env.tracks[1].stopped, false);
+    assert.equal(flipped.cameraFacing, 'front');
+    assert.equal(flipped.isMirrored, true);
+    assert.equal(flipped.cameraResetSeq, 1);
+    assert.equal(flipped.zoomFactor, 1);
+    assert.equal(endedEvents.length, 0);
+
+    // AbortError path with singleIspRetryDelayMs === 0 skips delay and behaves identically
+    cam._config = { ...config, camera: { ...config.camera, singleIspRetryDelayMs: 0 } };
+    failOnceError = Object.assign(new Error('Starting videoinput failed'), { name: 'AbortError' });
+    const callsBeforeAbort = requestedCalls;
+    const flippedBack = await cam.flipCamera();
+
+    assert.equal(requestedCalls, callsBeforeAbort + 2);
+    assert.equal(env.tracks[1].stopCount, 1);
+    assert.equal(env.tracks[2].stopped, false);
+    assert.equal(flippedBack.cameraFacing, 'rear');
+    assert.equal(flippedBack.cameraResetSeq, 2);
+    assert.equal(endedEvents.length, 0);
+
+    cam.stop();
+    assert.equal(env.tracks[2].stopCount, 1);
+    assert.equal(endedEvents.length, 0);
+  } finally {
+    env.restore();
+  }
+});
+
+test('CameraController rolls back previous stream on single-ISP retry failure and rethrows original error', async () => {
+  const queue = [];
+  const requestedConstraints = [];
+
+  const env = createCameraTestEnv({
+    trackStopEmitsEnded: true,
+    devices: [
+      { kind: 'videoinput', deviceId: 'rear-1', label: 'Back Camera' },
+      { kind: 'videoinput', deviceId: 'front-1', label: 'Front Camera' },
+      { kind: 'videoinput', deviceId: 'usb-1', label: 'DJI Osmo Action 4' },
+    ],
+    getUserMediaImpl: async ({ video }, makeStream) => {
+      requestedConstraints.push(video);
+      if (queue.length > 0) {
+        const next = queue.shift();
+        if (next instanceof Error) throw next;
+        return next(makeStream);
+      }
+      if (video?.deviceId?.exact === 'usb-1') {
+        return makeStream('environment', 'usb-1', 'DJI Osmo Action 4');
+      }
+      const fm = video?.facingMode?.ideal || 'environment';
+      return makeStream(fm, fm === 'user' ? 'front-1' : 'rear-1', fm === 'user' ? 'Front Camera' : 'Back Camera');
+    },
+  });
+
+  try {
+    const testConfig = {
+      ...config,
+      camera: { ...config.camera, singleIspRetryDelayMs: 0 },
+    };
+    const videoEl = { videoWidth: 1920, videoHeight: 1080, style: {}, srcObject: null, play: async () => {} };
+    const cam = new CameraController({ videoEl, config: testConfig });
+    const endedEvents = [];
+    cam.onTrackEnded((ev) => endedEvents.push(ev));
+
+    // Initial start with no prevStream does NOT retry NotReadableError
+    const initialErr = Object.assign(new Error('Hardware busy'), { name: 'NotReadableError' });
+    queue.push(initialErr);
+    const caughtInitial = await cam.start().then(() => null, (e) => e);
+    assert.equal(caughtInitial, initialErr);
+    assert.equal(requestedConstraints.length, 1);
+
+    // Start built-in rear camera and zoom to 2x
+    await cam.start();
+    await cam.cycleZoom();
+    assert.equal(cam.getState().zoomFactor, 2);
+    assert.equal(cam.getState().cameraResetSeq, 0);
+
+    // Case A: built-in rear -> flipCamera fails (NotReadableError) + retry fails (different error) -> rolls back rear
+    const originalRearErr = Object.assign(new Error('ISP locked'), { name: 'NotReadableError' });
+    const differentRetryErr = Object.assign(new Error('Still blocked'), { name: 'NotAllowedError' });
+    queue.push(originalRearErr, differentRetryErr);
+    const caughtRear = await cam.flipCamera().then(() => null, (e) => e);
+
+    assert.equal(caughtRear, originalRearErr);
+    assert.equal(env.tracks[0].stopCount, 1);
+    const restoredRearTrack = env.tracks[1];
+    assert.equal(restoredRearTrack.stopped, false);
+    assert.equal(restoredRearTrack.getEndedListenerCount(), 1);
+    assert.equal(cam.getState().cameraFacing, 'rear');
+    assert.equal(cam.getState().zoomFactor, 2);
+    assert.equal(cam.getState().cameraResetSeq, 0);
+    assert.equal(endedEvents.length, 0);
+
+    // Case B: explicit USB-C device -> flipCamera fails (AbortError) + retry fails -> rolls back exact deviceId
+    await cam.selectDevice('usb-1');
+    assert.equal(cam.getState().deviceId, 'usb-1');
+    assert.equal(cam.getState().cameraResetSeq, 1);
+    const beforeUsbRollbackIdx = requestedConstraints.length;
+    const originalUsbErr = Object.assign(new Error('Abort during switch'), { name: 'AbortError' });
+    queue.push(originalUsbErr, new Error('Retry failed'));
+    const caughtUsb = await cam.flipCamera().then(() => null, (e) => e);
+
+    assert.equal(caughtUsb, originalUsbErr);
+    assert.deepEqual(requestedConstraints[beforeUsbRollbackIdx + 2].deviceId, { exact: 'usb-1' });
+    assert.equal(cam.getState().deviceId, 'usb-1');
+    assert.equal(cam.getState().cameraResetSeq, 1);
+    assert.equal(endedEvents.length, 0);
+
+    // Restored USB-C track must have 'ended' listener re-attached so unexpected unplug still falls back
+    const restoredUsbTrack = env.tracks[3];
+    assert.equal(restoredUsbTrack.getEndedListenerCount(), 1);
+    await restoredUsbTrack.emitEnded();
+    assert.equal(cam.getState().cameraFacing, 'rear');
+    assert.equal(cam.getState().deviceId, 'rear-1');
+    assert.equal(cam.getState().cameraResetSeq, 2);
+    assert.equal(endedEvents.length, 1);
+    assert.equal(endedEvents[0].previousDeviceId, 'usb-1');
+    assert.equal(endedEvents[0].fallbackSucceeded, true);
+
+    // Case C: retry AND rollback both fail -> clears active stream/track cleanly and rethrows original error
+    const failAllErr = Object.assign(new Error('Fatal ISP fault'), { name: 'NotReadableError' });
+    queue.push(failAllErr, new Error('Retry fail'), new Error('Rollback fail'));
+    const caughtAll = await cam.flipCamera().then(() => null, (e) => e);
+
+    assert.equal(caughtAll, failAllErr);
+    assert.equal(cam.getState().deviceId, null);
+    assert.equal(videoEl.srcObject, null);
+    assert.equal(cam.getState().cameraResetSeq, 2);
+    assert.equal(endedEvents.length, 1);
+
+    // Next start() sees no active stream so NotReadableError does not enter single-ISP retry
+    const countBeforeFresh = requestedConstraints.length;
+    queue.push(Object.assign(new Error('Still down'), { name: 'NotReadableError' }));
+    await assert.rejects(() => cam.start(), { name: 'NotReadableError' });
+    assert.equal(requestedConstraints.length, countBeforeFresh + 1);
+  } finally {
+    env.restore();
+  }
+});
+
+test('CameraController handles unexpected USB-C track ended fallback, listener isolation/unsubscribe, non-explicit end, and fallback failure', async () => {
+  let failNext = null;
+  let returnNoDeviceId = false;
+  let gumCalls = 0;
+
+  const env = createCameraTestEnv({
+    trackStopEmitsEnded: true,
+    devices: [
+      { kind: 'videoinput', deviceId: 'rear-1', label: 'Back Camera' },
+      { kind: 'videoinput', deviceId: 'front-1', label: 'Front Camera' },
+      { kind: 'videoinput', deviceId: 'usb-1', label: 'DJI Osmo Action 4' },
+    ],
+    getUserMediaImpl: async ({ video }, makeStream) => {
+      gumCalls += 1;
+      if (failNext) {
+        const err = failNext;
+        failNext = null;
+        throw err;
+      }
+      if (video?.deviceId?.exact === 'usb-1') {
+        return makeStream('environment', 'usb-1', 'DJI Osmo Action 4');
+      }
+      const fm = video?.facingMode?.ideal || 'environment';
+      const devId = returnNoDeviceId ? undefined : fm === 'user' ? 'front-1' : 'rear-1';
+      returnNoDeviceId = false;
+      return makeStream(fm, devId, fm === 'user' ? 'Front Camera' : 'Back Camera');
+    },
+  });
+
+  try {
+    const testConfig = {
+      ...config,
+      camera: { ...config.camera, singleIspRetryDelayMs: 0 },
+    };
+    const videoEl = { videoWidth: 1920, videoHeight: 1080, style: {}, srcObject: null, play: async () => {} };
+    const cam = new CameraController({ videoEl, config: testConfig });
+
+    const received = [];
+    const unsubTemp = cam.onTrackEnded(() => {
+      throw new Error('should be unsubscribed');
+    });
+    unsubTemp();
+    cam.onTrackEnded(() => {
+      throw new Error('listener boom');
+    });
+    cam.onTrackEnded((ev) => received.push(ev));
+
+    await cam.start();
+    // Intentional flipCamera() must NOT fire onTrackEnded even though track.stop() dispatches 'ended'
+    await cam.flipCamera();
+    assert.equal(received.length, 0);
+    assert.equal(cam.getState().cameraResetSeq, 1);
+
+    // Select external USB-C camera (same inferred facing 'rear' as defaultFacingMode)
+    await cam.selectDevice('usb-1');
+    const usbTrack1 = env.tracks[2];
+    assert.equal(cam.getState().deviceId, 'usb-1');
+    assert.equal(cam.getState().cameraResetSeq, 2);
+
+    // Mismatched target event must be ignored
+    await usbTrack1.emitEnded({ other: true });
+    assert.equal(received.length, 0);
+    assert.equal(cam.getState().deviceId, 'usb-1');
+
+    // Unexpected USB-C unplug falls back to defaultFacingMode even when fallback omits deviceId
+    returnNoDeviceId = true;
+    await usbTrack1.emitEnded();
+    assert.equal(cam.getState().cameraFacing, 'rear');
+    assert.equal(cam.getState().cameraResetSeq, 3);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].reason, 'ended');
+    assert.equal(received[0].previousDeviceId, 'usb-1');
+    assert.equal(received[0].isExplicitDevice, true);
+    assert.equal(received[0].fallbackAttempted, true);
+    assert.equal(received[0].fallbackSucceeded, true);
+    assert.equal(received[0].fallbackFacing, 'rear');
+    assert.equal(received[0].error, null);
+    assert.equal(received[0].cameraState.cameraResetSeq, 3);
+
+    // Replaying ended on stale USB-C track must be ignored
+    await usbTrack1.emitEnded();
+    assert.equal(received.length, 1);
+
+    // Non-explicit built-in track ending unexpectedly notifies without triggering fallback getUserMedia
+    const rearTrack = env.tracks[3];
+    const callsBeforeRearEnd = gumCalls;
+    await rearTrack.emitEnded();
+    assert.equal(gumCalls, callsBeforeRearEnd);
+    assert.equal(cam.getState().cameraResetSeq, 3);
+    assert.equal(received.length, 2);
+    assert.equal(received[1].isExplicitDevice, false);
+    assert.equal(received[1].fallbackAttempted, false);
+    assert.equal(received[1].fallbackSucceeded, false);
+
+    // USB-C unexpected end with failing fallback still notifies listeners and clears active state cleanly
+    await cam.selectDevice('usb-1');
+    const usbTrack2 = env.tracks[4];
+    const seqBeforeFailFallback = cam.getState().cameraResetSeq;
+    failNext = Object.assign(new Error('No fallback camera'), { name: 'NotAllowedError' });
+    await usbTrack2.emitEnded();
+    assert.equal(received.length, 3);
+    assert.equal(received[2].isExplicitDevice, true);
+    assert.equal(received[2].fallbackAttempted, true);
+    assert.equal(received[2].fallbackSucceeded, false);
+    assert.equal(received[2].error?.name, 'NotAllowedError');
+    assert.equal(cam.getState().deviceId, null);
+    assert.equal(videoEl.srcObject, null);
+    assert.equal(cam.getState().cameraResetSeq, seqBeforeFailFallback);
+
+    // Intentional stop() on active USB-C camera must NOT trigger fallback or onTrackEnded
+    await cam.selectDevice('usb-1');
+    const callsBeforeStop = gumCalls;
+    cam.stop();
+    assert.equal(gumCalls, callsBeforeStop);
+    assert.equal(received.length, 3);
+  } finally {
+    env.restore();
+  }
+});
+
+test('CameraController aborts pending single-ISP retry cleanly when stop() is called during delay', async () => {
+  let gumCalls = 0;
+  let failOnce = true;
+
+  const env = createCameraTestEnv({
+    devices: [
+      { kind: 'videoinput', deviceId: 'rear-1', label: 'Back Camera' },
+      { kind: 'videoinput', deviceId: 'front-1', label: 'Front Camera' },
+    ],
+    getUserMediaImpl: async ({ video }, makeStream) => {
+      gumCalls += 1;
+      if (video?.facingMode?.ideal === 'user' && failOnce) {
+        failOnce = false;
+        throw Object.assign(new Error('Busy'), { name: 'NotReadableError' });
+      }
+      const fm = video?.facingMode?.ideal || 'environment';
+      return makeStream(fm, fm === 'user' ? 'front-1' : 'rear-1', fm === 'user' ? 'Front Camera' : 'Back Camera');
+    },
+  });
+
+  try {
+    const testConfig = {
+      ...config,
+      camera: { ...config.camera, singleIspRetryDelayMs: 40 },
+    };
+    const videoEl = { videoWidth: 1920, videoHeight: 1080, style: {}, srcObject: null, play: async () => {} };
+    const cam = new CameraController({ videoEl, config: testConfig });
+
+    await cam.start();
+    const callsAfterStart = gumCalls;
+    const flipPromise = cam.flipCamera();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    cam.stop();
+
+    await assert.rejects(() => flipPromise, { name: 'NotReadableError' });
+    assert.equal(gumCalls, callsAfterStart + 1);
+    assert.equal(env.tracks[0].stopCount, 1);
+  } finally {
+    env.restore();
+  }
+});
+
 test('classifyCameraAngleGroup and computeShakeScore use config.imu thresholds', () => {
   assert.equal(classifyCameraAngleGroup(-20, config.imu), 'low');
   assert.equal(classifyCameraAngleGroup(0, config.imu), 'eye');

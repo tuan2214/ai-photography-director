@@ -118,6 +118,24 @@ function toSchemaFacing(facing) {
 }
 
 /**
+ * @param {unknown} err
+ * @returns {boolean}
+ */
+function isSingleIspError(err) {
+  return err?.name === 'NotReadableError' || err?.name === 'AbortError';
+}
+
+/**
+ * @param {number} ms
+ * @returns {Promise<void>}
+ */
+function sleep(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/**
  * @param {HTMLCanvasElement} canvas
  * @param {number} quality
  * @returns {Promise<Blob>}
@@ -158,10 +176,15 @@ export class CameraController {
     this._cameraResetSeq = 0;
 
     this._deviceId = null;
+    this._explicitDeviceId = null;
     this._deviceLabel = null;
     this._lastDevices = [];
     this._deviceChangeListeners = new Set();
     this._deviceChangeBound = false;
+    this._trackEndedListeners = new Set();
+    this._boundTrack = null;
+    this._handlingTrackEnded = false;
+    this._lifecycleGen = 0;
 
     this._activeRatioId = config.defaultAspectRatioId || config.aspectRatios[0].id;
     this._zoomIndex = 0;
@@ -180,6 +203,78 @@ export class CameraController {
       for (const cb of this._deviceChangeListeners) {
         try {
           cb(devices);
+        } catch {
+          // Isolate listener errors
+        }
+      }
+    };
+
+    this._onTrackEnded = async (event) => {
+      if (this._handlingTrackEnded || !this._activeTrack) return;
+      if (event?.target && event.target !== this._activeTrack) return;
+      if (this._boundTrack && this._activeTrack !== this._boundTrack) return;
+
+      const gen = this._lifecycleGen;
+      const previousDeviceId = this._deviceId;
+      const wasExplicitDevice = Boolean(this._explicitDeviceId);
+      const fallbackFacingConstraint = toConstraintFacingMode(this._config.camera.defaultFacingMode);
+      const fallbackFacing = toSchemaFacing(fallbackFacingConstraint);
+      const seqBefore = this._cameraResetSeq;
+
+      this._detachTrackEndedListener();
+
+      let fallbackSucceeded = false;
+      let fallbackError = null;
+
+      if (wasExplicitDevice) {
+        this._handlingTrackEnded = true;
+        try {
+          // Clear dead external stream first so failed fallback does not leave an ended track active
+          this._stopStreamOnly();
+          await this.start({
+            facingMode: fallbackFacingConstraint,
+            deviceId: null,
+            resetZoom: true,
+          });
+          if (this._lifecycleGen !== gen) {
+            this._stopStreamOnly();
+            return;
+          }
+          // Guarantee cameraResetSeq increments when recovering from an ended explicit USB-C device
+          if (this._cameraResetSeq === seqBefore) {
+            this._cameraResetSeq += 1;
+          }
+          fallbackSucceeded = true;
+        } catch (err) {
+          if (this._lifecycleGen !== gen) {
+            return;
+          }
+          fallbackError = err;
+          this._stopStreamOnly();
+          this._deviceId = null;
+          this._deviceLabel = null;
+          if (this._videoEl) {
+            this._videoEl.srcObject = null;
+          }
+        } finally {
+          this._handlingTrackEnded = false;
+        }
+      }
+
+      const payload = {
+        reason: 'ended',
+        previousDeviceId,
+        isExplicitDevice: wasExplicitDevice,
+        fallbackFacing: wasExplicitDevice ? fallbackFacing : null,
+        fallbackAttempted: wasExplicitDevice,
+        fallbackSucceeded,
+        error: fallbackError,
+        cameraState: this.getState(),
+      };
+
+      for (const cb of this._trackEndedListeners) {
+        try {
+          cb(payload);
         } catch {
           // Isolate listener errors
         }
@@ -244,6 +339,51 @@ export class CameraController {
     };
   }
 
+  /**
+   * Subscribe to unexpected active track 'ended' events (e.g., USB-C camera disconnect).
+   * @param {(event: { reason: 'ended', previousDeviceId: string | null, isExplicitDevice: boolean, fallbackFacing: 'rear' | 'front' | null, fallbackAttempted: boolean, fallbackSucceeded: boolean, error: unknown, cameraState: ReturnType<CameraController['getState']> }) => void} callback
+   * @returns {() => void} Unsubscribe function.
+   */
+  onTrackEnded(callback) {
+    if (typeof callback !== 'function') return () => {};
+    this._trackEndedListeners.add(callback);
+    this._attachTrackEndedListener(this._activeTrack);
+    return () => {
+      this._trackEndedListeners.delete(callback);
+    };
+  }
+
+  _attachTrackEndedListener(track) {
+    if (this._boundTrack === track) return;
+    this._detachTrackEndedListener();
+    if (track && typeof track.addEventListener === 'function') {
+      track.addEventListener('ended', this._onTrackEnded);
+      this._boundTrack = track;
+    }
+  }
+
+  _detachTrackEndedListener() {
+    if (!this._boundTrack) return;
+    const prev = this._boundTrack;
+    this._boundTrack = null;
+    if (typeof prev.removeEventListener === 'function') {
+      prev.removeEventListener('ended', this._onTrackEnded);
+    }
+  }
+
+  _buildVideoConstraints({ deviceId = null, facingMode = null } = {}) {
+    const constraints = {
+      width: { ideal: this._config.camera.idealWidth },
+      height: { ideal: this._config.camera.idealHeight },
+    };
+    if (deviceId) {
+      constraints.deviceId = { exact: deviceId };
+    } else {
+      constraints.facingMode = { ideal: toConstraintFacingMode(facingMode) };
+    }
+    return constraints;
+  }
+
   _bindDeviceChangeListener() {
     if (
       this._deviceChangeBound ||
@@ -269,11 +409,14 @@ export class CameraController {
   }
 
   _stopStreamOnly() {
+    // Detach before stopping so intentional stops never fire unexpected-end fallback
+    this._detachTrackEndedListener();
     if (this._activeStream) {
       this._activeStream.getTracks().forEach((track) => track.stop());
       this._activeStream = null;
       this._activeTrack = null;
     }
+    this._explicitDeviceId = null;
   }
 
   /**
@@ -292,28 +435,27 @@ export class CameraController {
       throw new Error('Trình duyệt không hỗ trợ camera');
     }
 
+    const callGen = this._lifecycleGen;
     const prevFacing = this._cameraFacing;
+    const prevConstraintFacing = this._constraintFacingMode;
     const prevDeviceId = this._deviceId;
+    const prevExplicitDeviceId = this._explicitDeviceId;
+    const prevDeviceLabel = this._deviceLabel;
     const prevStream = this._activeStream;
 
     const useDeviceId = typeof deviceId === 'string' && deviceId.length > 0 ? deviceId : null;
     const nextConstraintFacing =
       facingMode !== undefined ? toConstraintFacingMode(facingMode) : this._constraintFacingMode;
 
-    const videoConstraints = {
-      width: { ideal: this._config.camera.idealWidth },
-      height: { ideal: this._config.camera.idealHeight },
-    };
-
-    if (useDeviceId) {
-      videoConstraints.deviceId = { exact: useDeviceId };
-    } else {
-      videoConstraints.facingMode = { ideal: nextConstraintFacing };
-    }
+    const videoConstraints = this._buildVideoConstraints({
+      deviceId: useDeviceId,
+      facingMode: nextConstraintFacing,
+    });
 
     let stream;
     let resolvedDeviceId = useDeviceId;
     let fellBackFromMissingDevice = false;
+    let prevStreamStopped = false;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         video: videoConstraints,
@@ -322,27 +464,116 @@ export class CameraController {
     } catch (err) {
       const isMissingDevice =
         useDeviceId && (err?.name === 'OverconstrainedError' || err?.name === 'NotFoundError');
-      if (!isMissingDevice) {
+      const shouldRetrySingleIsp = Boolean(prevStream) && isSingleIspError(err);
+
+      if (isMissingDevice) {
+        // Graceful fallback when an external USB-C camera was unplugged
+        fellBackFromMissingDevice = true;
+        resolvedDeviceId = null;
+        const fallbackFacing = toConstraintFacingMode(this._config.camera.defaultFacingMode);
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: this._buildVideoConstraints({ facingMode: fallbackFacing }),
+          audio: false,
+        });
+      } else if (shouldRetrySingleIsp) {
+        // Single-ISP mobile hardware: release active stream before retrying target constraints
+        this._detachTrackEndedListener();
+        prevStream.getTracks().forEach((track) => track.stop());
+        prevStreamStopped = true;
+        this._activeStream = null;
+        this._activeTrack = null;
+
+        const retryDelayMs = this._config.camera.singleIspRetryDelayMs;
+        if (retryDelayMs > 0) {
+          await sleep(retryDelayMs);
+        }
+        if (this._lifecycleGen !== callGen) {
+          throw err;
+        }
+
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: videoConstraints,
+            audio: false,
+          });
+        } catch {
+          if (this._lifecycleGen !== callGen) {
+            throw err;
+          }
+          // Best-effort rollback to prior stream constraints so the viewfinder is not stranded black
+          const rollbackConstraints = prevExplicitDeviceId
+            ? this._buildVideoConstraints({ deviceId: prevExplicitDeviceId })
+            : this._buildVideoConstraints({ facingMode: toConstraintFacingMode(prevFacing) });
+          let restoredStream = null;
+          try {
+            restoredStream = await navigator.mediaDevices.getUserMedia({
+              video: rollbackConstraints,
+              audio: false,
+            });
+          } catch {
+            restoredStream = null;
+          }
+
+          if (restoredStream) {
+            if (this._lifecycleGen !== callGen) {
+              restoredStream.getTracks().forEach((track) => track.stop());
+              throw err;
+            }
+            const restoredTrack = restoredStream.getVideoTracks()[0] || null;
+            const restoredSettings = restoredTrack?.getSettings ? restoredTrack.getSettings() : {};
+            this._activeStream = restoredStream;
+            this._activeTrack = restoredTrack;
+            this._deviceId = prevExplicitDeviceId || restoredSettings.deviceId || prevDeviceId;
+            this._explicitDeviceId = prevExplicitDeviceId;
+            this._deviceLabel = prevDeviceLabel;
+            this._cameraFacing = prevFacing;
+            this._constraintFacingMode = prevConstraintFacing;
+            this._isMirrored = prevFacing === 'front';
+            this._attachTrackEndedListener(restoredTrack);
+
+            if (this._videoEl) {
+              this._videoEl.srcObject = restoredStream;
+              if (typeof this._videoEl.play === 'function') {
+                try {
+                  await this._videoEl.play();
+                } catch {
+                  // Keep restored stream active even if autoplay rejects
+                }
+              }
+            }
+            await this.setZoomLevel(this._zoomLevel);
+            this.applyViewportRatio();
+          } else {
+            this._detachTrackEndedListener();
+            this._activeStream = null;
+            this._activeTrack = null;
+            this._explicitDeviceId = null;
+            this._deviceId = null;
+            this._deviceLabel = null;
+            if (this._videoEl) {
+              this._videoEl.srcObject = null;
+            }
+          }
+          throw err;
+        }
+      } else {
         throw err;
       }
-      // Graceful fallback when an external USB-C camera was unplugged
-      fellBackFromMissingDevice = true;
-      resolvedDeviceId = null;
-      const fallbackFacing = toConstraintFacingMode(this._config.camera.defaultFacingMode);
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: fallbackFacing },
-          width: { ideal: this._config.camera.idealWidth },
-          height: { ideal: this._config.camera.idealHeight },
-        },
-        audio: false,
-      });
+    }
+
+    if (this._lifecycleGen !== callGen) {
+      stream.getTracks().forEach((track) => track.stop());
+      return this.getState();
     }
 
     const nextTrack = stream.getVideoTracks()[0] || null;
     const trackSettings = nextTrack?.getSettings ? nextTrack.getSettings() : {};
     const trackLabel = nextTrack?.label || null;
     const devices = await this.listVideoDevices();
+    if (this._lifecycleGen !== callGen) {
+      stream.getTracks().forEach((track) => track.stop());
+      return this.getState();
+    }
     const matchedDevice =
       resolvedDeviceId
         ? devices.find((d) => d.deviceId === resolvedDeviceId)
@@ -351,6 +582,7 @@ export class CameraController {
           : null;
 
     const nextDeviceId = resolvedDeviceId || trackSettings.deviceId || null;
+    const nextExplicitDeviceId = useDeviceId && !fellBackFromMissingDevice ? resolvedDeviceId : null;
     const nextDeviceLabel = trackLabel || matchedDevice?.label || null;
 
     let resolvedConstraintFacing;
@@ -372,20 +604,24 @@ export class CameraController {
     const nextZoomIndex = resetZoom ? 0 : this._zoomIndex;
     const nextZoomLevel = resetZoom ? this._config.camera.zoomLevels[0] : this._zoomLevel;
 
-    // Commit-after-success: stop prior stream only once the replacement stream is live.
-    if (prevStream && prevStream !== stream) {
+    // Commit-after-success: stop prior stream only once the replacement stream is live
+    // (skipped when single-ISP retry already stopped prevStream).
+    if (!prevStreamStopped && prevStream && prevStream !== stream) {
+      this._detachTrackEndedListener();
       prevStream.getTracks().forEach((track) => track.stop());
     }
 
     this._activeStream = stream;
     this._activeTrack = nextTrack;
     this._deviceId = nextDeviceId;
+    this._explicitDeviceId = nextExplicitDeviceId;
     this._deviceLabel = nextDeviceLabel;
     this._constraintFacingMode = resolvedConstraintFacing;
     this._cameraFacing = nextCameraFacing;
     this._isMirrored = nextIsMirrored;
     this._zoomIndex = nextZoomIndex;
     this._zoomLevel = nextZoomLevel;
+    this._attachTrackEndedListener(nextTrack);
 
     const sourceChanged =
       this._hasStartedOnce && (nextCameraFacing !== prevFacing || nextDeviceId !== prevDeviceId);
@@ -863,6 +1099,7 @@ export class CameraController {
    * Stop stream, release Wake Lock, and detach devicechange listeners.
    */
   stop() {
+    this._lifecycleGen += 1;
     this._stopStreamOnly();
     this._unbindDeviceChangeListener();
     void this.releaseWakeLock();
