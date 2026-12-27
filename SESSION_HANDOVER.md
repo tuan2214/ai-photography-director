@@ -5,7 +5,7 @@ Nhánh Máy A (đang mở PR #6): `feat/core-camera-and-algorithms`
 Nhánh PR mục tiêu: `feat/pwa-and-capture-viec-9-10`  
 Nhánh Máy B trên GitHub (chưa merge): `feat/ui-ux-svg-and-training` (`c881f72`)  
 Bản deploy HTTPS (production): https://ai-photography-director.pages.dev  
-Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (Wave 2 immutable: cập nhật ngay sau bước deploy)  
+Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (immutable Wave 2: https://3510383e.ai-photography-director.pages.dev)  
 Tài liệu mẫu thanh cân bằng kiểu Apple (2 video quay màn hình trên Google Drive): `https://drive.google.com/drive/folders/10XVtRrOV0oX8UsZl-_xEdsy2xF5f83oe`
 
 ---

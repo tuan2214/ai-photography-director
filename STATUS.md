@@ -3,7 +3,7 @@
 Cập nhật lần cuối: `2026-12-27` (Wave 2 — Máy A)  
 Nhánh đang làm việc (Máy A): `feat/core-camera-and-algorithms` (PR #6 OPEN → `feat/pwa-and-capture-viec-9-10`; PR #1–#6 OPEN, `main` giữ nguyên)  
 Bản deploy HTTPS (production): https://ai-photography-director.pages.dev  
-Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (Wave 2 immutable: cập nhật ngay sau bước deploy)
+Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (immutable Wave 2: https://3510383e.ai-photography-director.pages.dev)
 
 ## 1. Tầng 1 (Việc 1 → 10) — Đã xong
 
