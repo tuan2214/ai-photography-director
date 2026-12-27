@@ -61,6 +61,9 @@
  * @property {number} [bottomContrast]
  * @property {number} [centerMeanLuma]
  * @property {number} [centerShadowPct]
+ * @property {number} [bottomDetailRatio]
+ * @property {number} [skyRatio]
+ * @property {number} [waterRatio]
  */
 
 /**
@@ -467,6 +470,12 @@ export function validatePerceptionData(obj) {
         if (l.bands.centerShadowPct !== undefined && !inRange(l.bands.centerShadowPct, 0, 100)) {
           errors.push('lighting.bands.centerShadowPct must be in [0, 100]');
         }
+        const ratioBandKeys = ['bottomDetailRatio', 'skyRatio', 'waterRatio'];
+        for (const k of ratioBandKeys) {
+          if (l.bands[k] !== undefined && !inRange(l.bands[k], 0, 1)) {
+            errors.push(`lighting.bands.${k} must be in [0, 1]`);
+          }
+        }
       }
     }
   }
@@ -788,6 +797,7 @@ export function validateConfig(obj) {
     'defaultAspectRatioId',
     'lighting',
     'geometry',
+    'sceneSegmentation',
     'subjects',
     'scoring',
     'modes',
@@ -831,6 +841,9 @@ export function validateConfig(obj) {
     }
     if (!isFiniteNumber(c.aspectMatchEpsilon) || c.aspectMatchEpsilon < 0) {
       errors.push('camera.aspectMatchEpsilon must be a finite number >= 0');
+    }
+    if (!isFiniteNumber(c.singleIspRetryDelayMs) || c.singleIspRetryDelayMs < 0) {
+      errors.push('camera.singleIspRetryDelayMs must be a finite number >= 0');
     }
   } else if ('camera' in obj) {
     errors.push('camera must be an object');
@@ -1008,6 +1021,56 @@ export function validateConfig(obj) {
     errors.push('geometry must be an object');
   }
 
+  if (isPlainObject(obj.sceneSegmentation)) {
+    const ss = obj.sceneSegmentation;
+    for (const k of ['skyMinHueDeg', 'skyMaxHueDeg', 'waterMinHueDeg', 'waterMaxHueDeg']) {
+      if (!inRange(ss[k], 0, 360)) {
+        errors.push(`sceneSegmentation.${k} must be in [0, 360]`);
+      }
+    }
+    if (
+      inRange(ss.skyMinHueDeg, 0, 360) &&
+      inRange(ss.skyMaxHueDeg, 0, 360) &&
+      ss.skyMinHueDeg >= ss.skyMaxHueDeg
+    ) {
+      errors.push('sceneSegmentation.skyMinHueDeg must be < sceneSegmentation.skyMaxHueDeg');
+    }
+    if (
+      inRange(ss.waterMinHueDeg, 0, 360) &&
+      inRange(ss.waterMaxHueDeg, 0, 360) &&
+      ss.waterMinHueDeg >= ss.waterMaxHueDeg
+    ) {
+      errors.push('sceneSegmentation.waterMinHueDeg must be < sceneSegmentation.waterMaxHueDeg');
+    }
+    for (const k of [
+      'skyMaxSatBright',
+      'skyMinSatBlue',
+      'minSkyRatioForHorizon',
+      'maxUrbanVerticalClutter',
+      'foregroundDetailMinRatio',
+      'minBoundarySpanRatio',
+      'boundaryInlierTolY',
+      'boundaryJumpMaxY',
+      'maxJaggedRatio',
+    ]) {
+      if (!inRange(ss[k], 0, 1)) {
+        errors.push(`sceneSegmentation.${k} must be in [0, 1]`);
+      }
+    }
+    for (const k of ['skyMinLumaBright', 'skyMinLumaBlue', 'waterMinLuma']) {
+      if (!inRange(ss[k], 0, 255)) {
+        errors.push(`sceneSegmentation.${k} must be in [0, 255]`);
+      }
+    }
+    for (const k of ['waterMaxVertGrad', 'urbanVertGradMin', 'foregroundEdgeGradMin']) {
+      if (!isFiniteNumber(ss[k]) || ss[k] < 0) {
+        errors.push(`sceneSegmentation.${k} must be a finite number >= 0`);
+      }
+    }
+  } else if ('sceneSegmentation' in obj) {
+    errors.push('sceneSegmentation must be an object');
+  }
+
   if (isPlainObject(obj.subjects)) {
     const s = obj.subjects;
     for (const k of ['wasmBaseUrl', 'poseModelUrl', 'faceModelUrl', 'faceDetectorModelUrl', 'personModelUrl']) {
@@ -1042,7 +1105,11 @@ export function validateConfig(obj) {
       'minFacePresenceConfidence',
       'minFaceDetectorConfidence',
       'minPersonDetectorConfidence',
+      'minFoodDetectorConfidence',
       'personNmsIouMax',
+      'foodNmsIouMax',
+      'minFoodBoxArea',
+      'foodMaxClusterMergeGap',
       'foregroundHeightRatioMin',
       'faceDetectorSuppressionThreshold',
       'minJointVisibility',
@@ -1059,6 +1126,8 @@ export function validateConfig(obj) {
     }
     for (const k of [
       'personScanIntervalMs',
+      'foodScanIntervalMs',
+      'landscapePersonScanIntervalMs',
       'poseIntervalMs',
       'faceMeshIntervalMs',
       'faceBoxFallbackHeightRatio',
@@ -1084,6 +1153,18 @@ export function validateConfig(obj) {
     ]) {
       if (!isFiniteNumber(s[k]) || s[k] < 0) {
         errors.push(`subjects.${k} must be a finite number >= 0`);
+      }
+    }
+    if (!isFiniteNumber(s.groupEdgeClipMargin) || s.groupEdgeClipMargin < 0 || s.groupEdgeClipMargin >= 0.5) {
+      errors.push('subjects.groupEdgeClipMargin must be in [0, 0.5)');
+    }
+    if (!Array.isArray(s.foodCategories) || s.foodCategories.length === 0) {
+      errors.push('subjects.foodCategories must be a non-empty array of non-empty strings');
+    } else {
+      for (let i = 0; i < s.foodCategories.length; i += 1) {
+        if (!isNonEmptyString(s.foodCategories[i])) {
+          errors.push(`subjects.foodCategories[${i}] must be a non-empty string`);
+        }
       }
     }
     for (const k of ['landmarkFilterMinCutoff', 'landmarkFilterDCutoff']) {
@@ -1160,12 +1241,23 @@ export function validateConfig(obj) {
     ) {
       errors.push('modes.general.framingDeadZoneRatio must be a finite number >= 0');
     }
-    if (
-      isPlainObject(obj.modes.portrait) &&
-      (!isFiniteNumber(obj.modes.portrait.framingDeadZoneRatio) ||
-        obj.modes.portrait.framingDeadZoneRatio < 0)
-    ) {
-      errors.push('modes.portrait.framingDeadZoneRatio must be a finite number >= 0');
+    if (isPlainObject(obj.modes.portrait)) {
+      if (
+        !isFiniteNumber(obj.modes.portrait.framingDeadZoneRatio) ||
+        obj.modes.portrait.framingDeadZoneRatio < 0
+      ) {
+        errors.push('modes.portrait.framingDeadZoneRatio must be a finite number >= 0');
+      }
+      if (
+        !isFiniteNumber(obj.modes.portrait.groupEdgeClipMargin) ||
+        obj.modes.portrait.groupEdgeClipMargin < 0 ||
+        obj.modes.portrait.groupEdgeClipMargin >= 0.5
+      ) {
+        errors.push('modes.portrait.groupEdgeClipMargin must be in [0, 0.5)');
+      }
+      if (!inRange(obj.modes.portrait.groupEdgeClipPenalty, 0, 1)) {
+        errors.push('modes.portrait.groupEdgeClipPenalty must be in [0, 1]');
+      }
     }
     if (isPlainObject(obj.modes.landscape)) {
       if (
@@ -1180,13 +1272,41 @@ export function validateConfig(obj) {
       ) {
         errors.push('modes.landscape.horizonFalloffMult must be a finite number > 0');
       }
+      if (!inRange(obj.modes.landscape.skyDominantRatioMin, 0, 1)) {
+        errors.push('modes.landscape.skyDominantRatioMin must be in [0, 1]');
+      }
+      if (
+        !isFiniteNumber(obj.modes.landscape.foregroundDetailMin) ||
+        obj.modes.landscape.foregroundDetailMin <= 0 ||
+        obj.modes.landscape.foregroundDetailMin > 1
+      ) {
+        errors.push('modes.landscape.foregroundDetailMin must be in (0, 1]');
+      }
+      if (!inRange(obj.modes.landscape.waterReflectionRatioMin, 0, 1)) {
+        errors.push('modes.landscape.waterReflectionRatioMin must be in [0, 1]');
+      }
     }
-    if (
-      isPlainObject(obj.modes.food) &&
-      (!isFiniteNumber(obj.modes.food.centerDeadZoneRatio) ||
-        obj.modes.food.centerDeadZoneRatio < 0)
-    ) {
-      errors.push('modes.food.centerDeadZoneRatio must be a finite number >= 0');
+    if (isPlainObject(obj.modes.food)) {
+      if (
+        !isFiniteNumber(obj.modes.food.centerDeadZoneRatio) ||
+        obj.modes.food.centerDeadZoneRatio < 0
+      ) {
+        errors.push('modes.food.centerDeadZoneRatio must be a finite number >= 0');
+      }
+      if (
+        !isFiniteNumber(obj.modes.food.foodMinAreaTarget) ||
+        obj.modes.food.foodMinAreaTarget <= 0 ||
+        obj.modes.food.foodMinAreaTarget > 1
+      ) {
+        errors.push('modes.food.foodMinAreaTarget must be in (0, 1]');
+      }
+      if (
+        !isFiniteNumber(obj.modes.food.foodEdgeClipMargin) ||
+        obj.modes.food.foodEdgeClipMargin < 0 ||
+        obj.modes.food.foodEdgeClipMargin >= 0.5
+      ) {
+        errors.push('modes.food.foodEdgeClipMargin must be in [0, 0.5)');
+      }
     }
   } else if ('modes' in obj) {
     errors.push('modes must be an object');

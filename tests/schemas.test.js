@@ -219,3 +219,232 @@ test('validateConfig and validateVideoRules reject malformed payloads', () => {
   };
   assert.equal(validateConfig(badNaturalWeights).valid, false);
 });
+
+test('validatePerceptionData validates optional lighting.bands ratio fields in [0, 1]', () => {
+  const base = {
+    timestampMs: 1000,
+    lighting: {
+      frameMeanLuma: 128,
+      overexposedPct: 1.0,
+      underexposedPct: 2.0,
+      backlitDiff: 8,
+      faceMeanLuma: null,
+      faceContrast: null,
+      isFaceBlownOut: false,
+      bands: {
+        topMeanLuma: 160,
+        middleMeanLuma: 110,
+        bottomMeanLuma: 90,
+        bottomContrast: 24,
+        centerMeanLuma: 120,
+        centerShadowPct: 10,
+      },
+    },
+    geometry: {
+      horizonDeg: 0,
+      horizonSource: 'imu',
+      horizonConfidence: 0.5,
+      isSteady: true,
+    },
+    subjects: {
+      personCount: 0,
+      primaryBoxNorm: null,
+      frameScale: null,
+      postureBase: null,
+      clippedJoints: [],
+      faceIssues: [],
+      avgVisibility: 0,
+      landmarks2D: {},
+    },
+  };
+
+  // Without optional ratio fields or without bands at all remains valid
+  assert.equal(validatePerceptionData(base).valid, true);
+  const withoutBands = structuredClone(base);
+  delete withoutBands.lighting.bands;
+  assert.equal(validatePerceptionData(withoutBands).valid, true);
+
+  // Valid boundary and interior values pass
+  const withValidRatios = structuredClone(base);
+  withValidRatios.lighting.bands.bottomDetailRatio = 0;
+  withValidRatios.lighting.bands.skyRatio = 0.45;
+  withValidRatios.lighting.bands.waterRatio = 1;
+  assert.equal(validatePerceptionData(withValidRatios).valid, true);
+
+  for (const key of ['bottomDetailRatio', 'skyRatio', 'waterRatio']) {
+    for (const badValue of [-0.01, 1.01, NaN, Infinity, null, '0.5', true]) {
+      const bad = structuredClone(base);
+      bad.lighting.bands[key] = badValue;
+      const res = validatePerceptionData(bad);
+      assert.equal(res.valid, false, `expected ${key}=${String(badValue)} to fail`);
+      assert.ok(
+        res.errors.some((e) => e.includes(`lighting.bands.${key}`)),
+        `expected error mentioning lighting.bands.${key}, got: ${res.errors.join('; ')}`
+      );
+    }
+  }
+});
+
+test('validateConfig rejects missing or invalid Wave 2 config keys', () => {
+  // camera.singleIspRetryDelayMs allows 0 but rejects missing, negative, non-finite, non-number
+  const zeroDelay = structuredClone(config);
+  zeroDelay.camera.singleIspRetryDelayMs = 0;
+  assert.equal(validateConfig(zeroDelay).valid, true);
+
+  for (const badDelay of [undefined, -1, NaN, Infinity, '80']) {
+    const bad = structuredClone(config);
+    if (badDelay === undefined) {
+      delete bad.camera.singleIspRetryDelayMs;
+    } else {
+      bad.camera.singleIspRetryDelayMs = badDelay;
+    }
+    const res = validateConfig(bad);
+    assert.equal(res.valid, false, `expected singleIspRetryDelayMs=${String(badDelay)} to fail`);
+  }
+
+  // sceneSegmentation missing or non-object
+  const missingScene = structuredClone(config);
+  delete missingScene.sceneSegmentation;
+  assert.equal(validateConfig(missingScene).valid, false);
+
+  const nullScene = structuredClone(config);
+  nullScene.sceneSegmentation = null;
+  assert.equal(validateConfig(nullScene).valid, false);
+
+  // Hue range bounds & ordering
+  for (const badHue of [
+    ['skyMinHueDeg', -1],
+    ['skyMaxHueDeg', 361],
+    ['skyMinHueDeg', 255],
+    ['skyMinHueDeg', 260],
+    ['waterMinHueDeg', -1],
+    ['waterMaxHueDeg', 361],
+    ['waterMinHueDeg', 245],
+    ['waterMinHueDeg', 250],
+  ]) {
+    const [key, val] = badHue;
+    const bad = structuredClone(config);
+    bad.sceneSegmentation[key] = val;
+    assert.equal(validateConfig(bad).valid, false, `expected sceneSegmentation.${key}=${val} to fail`);
+  }
+
+  // sceneSegmentation [0, 1] ratios
+  for (const key of [
+    'skyMaxSatBright',
+    'skyMinSatBlue',
+    'minSkyRatioForHorizon',
+    'maxUrbanVerticalClutter',
+    'foregroundDetailMinRatio',
+    'minBoundarySpanRatio',
+    'boundaryInlierTolY',
+    'boundaryJumpMaxY',
+    'maxJaggedRatio',
+  ]) {
+    for (const val of [undefined, -0.01, 1.01, '0.2']) {
+      const bad = structuredClone(config);
+      if (val === undefined) {
+        delete bad.sceneSegmentation[key];
+      } else {
+        bad.sceneSegmentation[key] = val;
+      }
+      assert.equal(validateConfig(bad).valid, false, `expected sceneSegmentation.${key}=${String(val)} to fail`);
+    }
+  }
+
+  // sceneSegmentation [0, 255] luma keys
+  for (const key of ['skyMinLumaBright', 'skyMinLumaBlue', 'waterMinLuma']) {
+    for (const val of [undefined, -1, 256, NaN]) {
+      const bad = structuredClone(config);
+      if (val === undefined) {
+        delete bad.sceneSegmentation[key];
+      } else {
+        bad.sceneSegmentation[key] = val;
+      }
+      assert.equal(validateConfig(bad).valid, false, `expected sceneSegmentation.${key}=${String(val)} to fail`);
+    }
+  }
+
+  // sceneSegmentation non-negative gradients
+  for (const key of ['waterMaxVertGrad', 'urbanVertGradMin', 'foregroundEdgeGradMin']) {
+    for (const val of [undefined, -0.1, Infinity, '18']) {
+      const bad = structuredClone(config);
+      if (val === undefined) {
+        delete bad.sceneSegmentation[key];
+      } else {
+        bad.sceneSegmentation[key] = val;
+      }
+      assert.equal(validateConfig(bad).valid, false, `expected sceneSegmentation.${key}=${String(val)} to fail`);
+    }
+  }
+
+  // subjects.foodCategories
+  for (const badCats of [undefined, 'bowl', [], ['bowl', ''], ['bowl', '   '], ['bowl', 42]]) {
+    const bad = structuredClone(config);
+    if (badCats === undefined) {
+      delete bad.subjects.foodCategories;
+    } else {
+      bad.subjects.foodCategories = badCats;
+    }
+    assert.equal(validateConfig(bad).valid, false, `expected foodCategories=${JSON.stringify(badCats)} to fail`);
+  }
+
+  // Other subjects Wave 2 keys
+  const badSubjectsCases = [
+    ['minFoodDetectorConfidence', -0.01],
+    ['minFoodDetectorConfidence', 1.01],
+    ['foodNmsIouMax', -0.1],
+    ['foodNmsIouMax', 1.1],
+    ['foodScanIntervalMs', -1],
+    ['foodScanIntervalMs', NaN],
+    ['landscapePersonScanIntervalMs', -1],
+    ['landscapePersonScanIntervalMs', undefined],
+    ['minFoodBoxArea', -0.001],
+    ['minFoodBoxArea', 1.01],
+    ['foodMaxClusterMergeGap', -0.01],
+    ['foodMaxClusterMergeGap', 1.01],
+    ['groupEdgeClipMargin', -0.01],
+    ['groupEdgeClipMargin', 0.5],
+  ];
+  for (const [key, val] of badSubjectsCases) {
+    const bad = structuredClone(config);
+    if (val === undefined) {
+      delete bad.subjects[key];
+    } else {
+      bad.subjects[key] = val;
+    }
+    assert.equal(validateConfig(bad).valid, false, `expected subjects.${key}=${String(val)} to fail`);
+  }
+
+  // modes.* Wave 2 keys
+  const badModeCases = [
+    ['food', 'foodMinAreaTarget', undefined],
+    ['food', 'foodMinAreaTarget', 0],
+    ['food', 'foodMinAreaTarget', -0.1],
+    ['food', 'foodMinAreaTarget', 1.01],
+    ['food', 'foodEdgeClipMargin', -0.01],
+    ['food', 'foodEdgeClipMargin', 0.5],
+    ['landscape', 'skyDominantRatioMin', -0.01],
+    ['landscape', 'skyDominantRatioMin', 1.01],
+    ['landscape', 'foregroundDetailMin', 0],
+    ['landscape', 'foregroundDetailMin', 1.01],
+    ['landscape', 'waterReflectionRatioMin', -0.01],
+    ['landscape', 'waterReflectionRatioMin', 1.01],
+    ['portrait', 'groupEdgeClipMargin', -0.01],
+    ['portrait', 'groupEdgeClipMargin', 0.5],
+    ['portrait', 'groupEdgeClipPenalty', -0.01],
+    ['portrait', 'groupEdgeClipPenalty', 1.01],
+  ];
+  for (const [mode, key, val] of badModeCases) {
+    const bad = structuredClone(config);
+    if (val === undefined) {
+      delete bad.modes[mode][key];
+    } else {
+      bad.modes[mode][key] = val;
+    }
+    assert.equal(validateConfig(bad).valid, false, `expected modes.${mode}.${key}=${String(val)} to fail`);
+  }
+
+  // Keep analysisIntervalMs at 200 (cooling constraint)
+  assert.equal(config.loop.analysisIntervalMs, 200);
+});
+

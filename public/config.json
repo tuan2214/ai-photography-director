@@ -11,7 +11,8 @@
     "zoomLevels": [1, 2],
     "jpegQuality": 0.85,
     "enableWakeLock": true,
-    "aspectMatchEpsilon": 0.01
+    "aspectMatchEpsilon": 0.01,
+    "singleIspRetryDelayMs": 80
   },
   "horizon": {
     "levelEnterDeg": 1.2,
@@ -88,6 +89,27 @@
     },
     "smoothingAlpha": 0.2
   },
+  "sceneSegmentation": {
+    "skyMinHueDeg": 170,
+    "skyMaxHueDeg": 255,
+    "skyMaxSatBright": 0.24,
+    "skyMinLumaBright": 165,
+    "skyMinLumaBlue": 95,
+    "skyMinSatBlue": 0.12,
+    "waterMinHueDeg": 165,
+    "waterMaxHueDeg": 245,
+    "waterMaxVertGrad": 18,
+    "waterMinLuma": 55,
+    "minSkyRatioForHorizon": 0.10,
+    "maxUrbanVerticalClutter": 0.42,
+    "urbanVertGradMin": 20,
+    "foregroundEdgeGradMin": 16,
+    "foregroundDetailMinRatio": 0.12,
+    "minBoundarySpanRatio": 0.50,
+    "boundaryInlierTolY": 0.045,
+    "boundaryJumpMaxY": 0.14,
+    "maxJaggedRatio": 0.35
+  },
   "subjects": {
     "wasmBaseUrl": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm",
     "poseModelUrl": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
@@ -158,6 +180,31 @@
     "sittingLegTorsoRatioMax": 1.05,
     "standingFullSpanShoulderRatio": 2.3,
     "defaultUpperBodyPosture": "standing",
+    "foodCategories": [
+      "bowl",
+      "cup",
+      "wine glass",
+      "fork",
+      "knife",
+      "spoon",
+      "banana",
+      "apple",
+      "sandwich",
+      "orange",
+      "broccoli",
+      "carrot",
+      "hot dog",
+      "pizza",
+      "donut",
+      "cake"
+    ],
+    "minFoodDetectorConfidence": 0.30,
+    "foodNmsIouMax": 0.50,
+    "foodScanIntervalMs": 400,
+    "landscapePersonScanIntervalMs": 1200,
+    "minFoodBoxArea": 0.015,
+    "foodMaxClusterMergeGap": 0.08,
+    "groupEdgeClipMargin": 0.03,
     "smoothingAlpha": 0.25
   },
   "scoring": {
@@ -195,14 +242,19 @@
       "framingTolerance": 0.16,
       "framingDeadZoneRatio": 0.5,
       "jointCutPenaltyPerJoint": 0.25,
-      "faceIssuePenalty": 0.45
+      "faceIssuePenalty": 0.45,
+      "groupEdgeClipMargin": 0.03,
+      "groupEdgeClipPenalty": 0.45
     },
     "landscape": {
       "horizonThirdTargets": [0.3333, 0.6667],
       "horizonThirdTolerance": 0.10,
       "horizonDeadZoneRatio": 0.5,
       "horizonFalloffMult": 1.5,
-      "skyGroundContrastDiffMin": 10
+      "skyGroundContrastDiffMin": 10,
+      "skyDominantRatioMin": 0.45,
+      "foregroundDetailMin": 0.12,
+      "waterReflectionRatioMin": 0.15
     },
     "food": {
       "flatLayPitchMinDeg": 65,
@@ -213,7 +265,9 @@
       "centerTargetX": 0.5,
       "centerTargetY": 0.5,
       "centerTolerance": 0.15,
-      "centerDeadZoneRatio": 0.5
+      "centerDeadZoneRatio": 0.5,
+      "foodMinAreaTarget": 0.06,
+      "foodEdgeClipMargin": 0.025
     }
   },
   "pose": {
