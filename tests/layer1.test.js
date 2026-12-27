@@ -806,3 +806,72 @@ test('buildCameraFrameMeta produces strictly valid Schema 14.2 with zero undefin
   assert.equal(meta.isMirrored, true);
   assert.equal(meta.cameraResetSeq, 2);
 });
+
+test('CameraController skips setZoomLevel and applyViewportRatio when stop() runs during single-ISP rollback play()', async () => {
+  const queue = [];
+  const env = createCameraTestEnv({
+    trackStopEmitsEnded: true,
+    devices: [
+      { kind: 'videoinput', deviceId: 'rear-1', label: 'Back Camera' },
+      { kind: 'videoinput', deviceId: 'front-1', label: 'Front Camera' },
+    ],
+    getUserMediaImpl: async ({ video }, makeStream) => {
+      if (queue.length > 0) {
+        throw queue.shift();
+      }
+      const fm = video?.facingMode?.ideal || 'environment';
+      return makeStream(fm, fm === 'user' ? 'front-1' : 'rear-1', fm === 'user' ? 'Front Camera' : 'Back Camera');
+    },
+  });
+
+  try {
+    const testConfig = {
+      ...config,
+      camera: { ...config.camera, singleIspRetryDelayMs: 0 },
+    };
+    let cam = null;
+    let triggerStopOnPlay = false;
+    const videoEl = {
+      videoWidth: 1920,
+      videoHeight: 1080,
+      style: {},
+      srcObject: null,
+      play: async () => {
+        if (triggerStopOnPlay) {
+          cam.stop();
+        }
+      },
+    };
+    cam = new CameraController({ videoEl, config: testConfig });
+
+    let zoomCalls = 0;
+    let viewportCalls = 0;
+    const origSetZoom = cam.setZoomLevel.bind(cam);
+    const origApplyViewport = cam.applyViewportRatio.bind(cam);
+    cam.setZoomLevel = async (z) => {
+      zoomCalls += 1;
+      return origSetZoom(z);
+    };
+    cam.applyViewportRatio = () => {
+      viewportCalls += 1;
+      return origApplyViewport();
+    };
+
+    await cam.start();
+    zoomCalls = 0;
+    viewportCalls = 0;
+
+    // Trigger rollback: flip fails + retry fails, rollback succeeds, play() calls stop()
+    triggerStopOnPlay = true;
+    const originalErr = Object.assign(new Error('ISP locked'), { name: 'NotReadableError' });
+    queue.push(originalErr, new Error('Retry failed'));
+    const caught = await cam.flipCamera().then(() => null, (e) => e);
+
+    assert.equal(caught, originalErr);
+    assert.equal(zoomCalls, 0);
+    assert.equal(viewportCalls, 0);
+    assert.equal(env.tracks[1].stopped, true);
+  } finally {
+    env.restore();
+  }
+});

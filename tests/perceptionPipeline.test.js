@@ -549,3 +549,108 @@ test('PerceptionPipeline preserves food primaryBoxNorm with 0 people, overrides 
   assert.equal(pipeline.getLastSceneDiagnostics(), null);
   assert.equal(pipeline.getLastDiagnostics().foodCount, 0);
 });
+
+test('createDirectorCore.setMode resets perceptionPipeline diagnostics and anti-flicker buffers', async () => {
+  const origFetch = globalThis.fetch;
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancel = globalThis.cancelAnimationFrame;
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+
+  const rafQueue = [];
+  const makeStream = () => {
+    const track = {
+      stopped: false,
+      label: 'Back Camera',
+      stop() { this.stopped = true; },
+      getSettings: () => ({ facingMode: 'environment', deviceId: 'rear-1', width: 1920, height: 1080, frameRate: 30 }),
+      getCapabilities: () => ({ width: { max: 1920 }, height: { max: 1080 } }),
+    };
+    return { getVideoTracks: () => [track], getTracks: () => [track] };
+  };
+
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('config.json')) {
+      return { ok: true, status: 200, json: async () => config };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  globalThis.requestAnimationFrame = (cb) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  };
+  globalThis.cancelAnimationFrame = () => {};
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        enumerateDevices: async () => [{ kind: 'videoinput', deviceId: 'rear-1', label: 'Back Camera' }],
+        getUserMedia: async () => makeStream(),
+        addEventListener() {},
+        removeEventListener() {},
+      },
+    },
+  });
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({
+          setTransform() {},
+          translate() {},
+          scale() {},
+          drawImage() {},
+          getImageData: (_x, _y, w, h) => {
+            const data = new Uint8ClampedArray(w * h * 4);
+            for (let y = 0; y < h; y += 1) {
+              for (let x = 0; x < w; x += 1) {
+                const idx = (y * w + x) * 4;
+                if (y < Math.floor(h / 3)) {
+                  data[idx] = 140; data[idx + 1] = 195; data[idx + 2] = 250;
+                } else {
+                  data[idx] = 60; data[idx + 1] = 90; data[idx + 2] = 40;
+                }
+                data[idx + 3] = 255;
+              }
+            }
+            return { width: w, height: h, data };
+          },
+        }),
+      }),
+    },
+  });
+
+  try {
+    const core = createDirectorCore({
+      videoEl: { videoWidth: 1920, videoHeight: 1080, readyState: 4, srcObject: null, style: {}, play: async () => {} },
+    });
+    await core.init();
+    await core.start();
+    core.setMode('landscape');
+    rafQueue.shift()(0);
+
+    const beforeSwitch = core.getSnapshot();
+    assert.ok(beforeSwitch.state.sceneDiagnostics !== null);
+    assert.equal(beforeSwitch.state.sceneDiagnostics.visualMethod, 'semantic_sky');
+    assert.ok(beforeSwitch.state.sceneDiagnostics.skyRatio > 0.25);
+
+    core.setMode('food');
+    const afterSwitch = core.getSnapshot();
+    assert.equal(afterSwitch.state.mode, 'food');
+    assert.equal(afterSwitch.state.sceneDiagnostics, null);
+    assert.equal(afterSwitch.state.subjectDiagnostics.foodCount, 0);
+    assert.equal(afterSwitch.state.subjectDiagnostics.stablePersonCount, 0);
+
+    core.stop();
+  } finally {
+    globalThis.fetch = origFetch;
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancel;
+    if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
+    else delete globalThis.navigator;
+    if (origDocDesc) Object.defineProperty(globalThis, 'document', origDocDesc);
+    else delete globalThis.document;
+  }
+});

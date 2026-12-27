@@ -688,6 +688,7 @@ test('SubjectDetector skips Face/Pose/FaceMesh in food & landscape modes and pre
   const l0 = det.detectWithFaceBox(img, 2000, { mode: 'landscape' });
   assert.equal(l0.diagnostics.lastStage, 'landscape_scan');
   assert.equal(l0.subjects.personCount, 1);
+  assert.equal(l0.subjects.avgVisibility, 0);
   assert.equal(l0.diagnostics.foodCount, 0);
   assert.equal(scanCalls, 3);
   assert.equal(faceDetCalls, 0);
@@ -728,4 +729,103 @@ test('SubjectDetector skips Face/Pose/FaceMesh in food & landscape modes and pre
   const p2 = det.detectWithFaceBox(img, 4400, { mode: 'portrait' });
   assert.equal(p2.diagnostics.lastStage, 'face_mesh');
   assert.equal(faceMeshCalls, 1);
+});
+
+test('SubjectDetector ignores sub-threshold ghost person detections for face_mesh gating and clears stale poses', () => {
+  const det = new SubjectDetector(config);
+  det.status = 'ready';
+
+  let currentDetections = [
+    { boundingBox: { originX: 80, originY: 60, width: 120, height: 220 }, categories: [{ categoryName: 'person', score: 0.88 }] },
+    { boundingBox: { originX: 210, originY: 70, width: 90, height: 180 }, categories: [{ categoryName: 'person', score: 0.32 }] },
+  ];
+  let currentFaceDetections = [
+    { boundingBox: { originX: 110, originY: 70, width: 60, height: 60 }, categories: [{ score: 0.9 }] },
+  ];
+  let poseCalls = 0;
+  let faceMeshCalls = 0;
+
+  det.personDetector = { detect: () => ({ detections: currentDetections }) };
+  det.faceDetector = { detect: () => ({ detections: currentFaceDetections }) };
+  det.poseLandmarker = {
+    detectForVideo() {
+      poseCalls += 1;
+      return {
+        landmarks: [
+          makePoseArray({
+            nose: { x: 0.44, y: 0.25, visibility: 0.9 },
+            left_shoulder: { x: 0.38, y: 0.4, visibility: 0.9 },
+            right_shoulder: { x: 0.5, y: 0.4, visibility: 0.9 },
+            left_hip: { x: 0.39, y: 0.7, visibility: 0.9 },
+            right_hip: { x: 0.49, y: 0.7, visibility: 0.9 },
+          }),
+        ],
+      };
+    },
+  };
+  det.faceLandmarker = {
+    detectForVideo() {
+      faceMeshCalls += 1;
+      return { faceLandmarks: [], faceBlendshapes: [] };
+    },
+  };
+
+  const img = { width: 320, height: 320 };
+
+  const r1 = det.detectWithFaceBox(img, 1000, { mode: 'portrait' });
+  assert.equal(r1.diagnostics.lastStage, 'scan');
+  assert.equal(r1.subjects.personCount, 1);
+
+  const r2 = det.detectWithFaceBox(img, 1200, { mode: 'portrait' });
+  assert.equal(r2.diagnostics.lastStage, 'pose');
+  assert.equal(poseCalls, 1);
+
+  const r3 = det.detectWithFaceBox(img, 1400, { mode: 'portrait' });
+  assert.equal(r3.diagnostics.lastStage, 'face_mesh');
+  assert.equal(faceMeshCalls, 1);
+  assert.equal(det._cachedPoseList.length, 1);
+
+  // Next scan has only ghost 0.32 person + 0 faces -> stale _cachedPoseList must clear and poseLandmarker must be skipped
+  currentDetections = [
+    { boundingBox: { originX: 210, originY: 70, width: 90, height: 180 }, categories: [{ categoryName: 'person', score: 0.32 }] },
+  ];
+  currentFaceDetections = [];
+  const r4 = det.detectWithFaceBox(img, 1700, { mode: 'portrait' });
+  assert.equal(r4.diagnostics.lastStage, 'scan');
+  assert.equal(r4.subjects.personCount, 0);
+  assert.equal(det._cachedPoseList.length, 0);
+
+  const r5 = det.detectWithFaceBox(img, 1900, { mode: 'portrait' });
+  assert.equal(r5.diagnostics.lastStage, 'cached');
+  assert.equal(poseCalls, 1);
+});
+
+test('SubjectDetector returns avgVisibility 0 without face/pose landmarks and food mode does not aim at background person', () => {
+  const det = new SubjectDetector(config);
+  det.status = 'ready';
+  det.personDetector = {
+    detect: () => ({
+      detections: [
+        { boundingBox: { originX: 80, originY: 60, width: 120, height: 220 }, categories: [{ categoryName: 'person', score: 0.88 }] },
+      ],
+    }),
+  };
+  det.faceDetector = { detect: () => ({ detections: [] }) };
+  const img = { width: 320, height: 320 };
+
+  const portraitNoLandmarks = det.detectWithFaceBox(img, 1000, { mode: 'portrait' });
+  assert.equal(portraitNoLandmarks.subjects.personCount, 1);
+  assert.equal(portraitNoLandmarks.subjects.avgVisibility, 0);
+
+  det.personDetector = {
+    detect: () => ({
+      detections: [
+        { boundingBox: { originX: 80, originY: 60, width: 120, height: 220 }, categories: [{ categoryName: 'person', score: 0.9 }] },
+      ],
+    }),
+  };
+  const foodNoDish = det.detectWithFaceBox(img, 2000, { mode: 'food' });
+  assert.equal(foodNoDish.subjects.personCount, 1);
+  assert.equal(foodNoDish.diagnostics.foodCount, 0);
+  assert.equal(foodNoDish.subjects.primaryBoxNorm, null);
 });

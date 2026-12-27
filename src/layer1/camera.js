@@ -541,7 +541,13 @@ export class CameraController {
                 }
               }
             }
+            if (this._lifecycleGen !== callGen) {
+              throw err;
+            }
             await this.setZoomLevel(this._zoomLevel);
+            if (this._lifecycleGen !== callGen) {
+              throw err;
+            }
             this.applyViewportRatio();
           } else {
             this._detachTrackEndedListener();

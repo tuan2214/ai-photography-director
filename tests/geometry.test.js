@@ -266,3 +266,33 @@ test('analyzeSceneSegmentation detects calm water, flat foreground, and runs 160
   const avgMs = (performance.now() - t0) / iters;
   assert.ok(avgMs < 2.0, `expected < 2ms per 160x90 frame, got ${avgMs.toFixed(3)}ms`);
 });
+
+test('analyzeSceneSegmentation requires sceneConfig and geometryConfig and applies skyBarrierTopRatio', () => {
+  const w = 160;
+  const h = 90;
+  // Bright sky (0..10), luminance drop > waterMaxVertGrad (18) to blue below (10..40), ground (40..90)
+  const frame = makeColorScene(w, h, (_x, y) => {
+    if (y < 10) return [230, 235, 240];
+    if (y < 40) return [100, 150, 200];
+    return [50, 60, 40];
+  });
+
+  assert.throws(() => analyzeSceneSegmentation(frame, null, config.geometry), TypeError);
+  assert.throws(() => analyzeSceneSegmentation(frame, config.sceneSegmentation), TypeError);
+  assert.throws(() => analyzeSceneSegmentation(frame, config.sceneSegmentation, null), TypeError);
+
+  const lowBarrier = analyzeSceneSegmentation(
+    frame,
+    { ...config.sceneSegmentation, skyBarrierTopRatio: 0.05 },
+    config.geometry
+  );
+  const highBarrier = analyzeSceneSegmentation(
+    frame,
+    { ...config.sceneSegmentation, skyBarrierTopRatio: 0.2 },
+    config.geometry
+  );
+  assert.ok(
+    highBarrier.skyRatio > lowBarrier.skyRatio,
+    `expected skyBarrierTopRatio=0.20 skyRatio (${highBarrier.skyRatio}) > 0.05 (${lowBarrier.skyRatio})`
+  );
+});

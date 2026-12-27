@@ -277,6 +277,22 @@ export function normalizeDetectorPersonBox(detection, sourceWidth, sourceHeight)
 }
 
 /**
+ * Check whether an ObjectDetector detection is a `'person'` meeting minimum confidence.
+ * @param {{ categories?: Array<{ categoryName?: string, score?: number }> }} detection
+ * @param {number} minScore
+ * @returns {boolean}
+ */
+function isConfidentPersonDetection(detection, minScore) {
+  const cat = detection?.categories?.[0];
+  return (
+    typeof cat?.categoryName === 'string' &&
+    cat.categoryName.toLowerCase() === 'person' &&
+    Number.isFinite(cat.score) &&
+    cat.score >= minScore
+  );
+}
+
+/**
  * Compute union bounding box across normalized boxes and detect side/top edge clipping.
  * @param {Array<{ x: number, y: number, w: number, h: number } | null>} boxes
  * @param {number} [edgeClipMargin=0]
@@ -1748,7 +1764,7 @@ export class SubjectDetector {
           lastStage,
         };
 
-        const primaryBoxNorm = foodResult.foodBoxNorm ?? fused.primaryBoxNorm ?? null;
+        const primaryBoxNorm = foodResult.foodBoxNorm ?? null;
         if (fused.rawPersonCount === 0 && !primaryBoxNorm) {
           return { subjects: createEmptySubjects(), faceBoxNorm: null, diagnostics };
         }
@@ -1831,7 +1847,6 @@ export class SubjectDetector {
             personCount: fused.rawPersonCount,
             primaryBoxNorm: fused.primaryBoxNorm,
             frameScale,
-            avgVisibility: 0.6,
           },
           faceBoxNorm: null,
           diagnostics,
@@ -1845,8 +1860,8 @@ export class SubjectDetector {
           this._lastScanMs === -Infinity ||
           safeTs - this._lastScanMs >= s.personScanIntervalMs);
 
-      const cachedPersonOnlyCount = this._cachedPersonDetections.filter(
-        (d) => d?.categories?.[0]?.categoryName?.toLowerCase() === 'person'
+      const cachedPersonOnlyCount = this._cachedPersonDetections.filter((d) =>
+        isConfidentPersonDetection(d, s.minPersonDetectorConfidence)
       ).length;
       const quickCachedFg = hasScanner
         ? cachedPersonOnlyCount > 0 || this._cachedFaceDetections.length > 0
@@ -1870,8 +1885,8 @@ export class SubjectDetector {
         this._lastLandscapeScanMs = -Infinity;
         lastStage = 'scan';
 
-        const freshPersonOnlyCount = this._cachedPersonDetections.filter(
-          (d) => d?.categories?.[0]?.categoryName?.toLowerCase() === 'person'
+        const freshPersonOnlyCount = this._cachedPersonDetections.filter((d) =>
+          isConfidentPersonDetection(d, s.minPersonDetectorConfidence)
         ).length;
         if (freshPersonOnlyCount === 0 && this._cachedFaceDetections.length === 0) {
           this._cachedPoseList = [];
@@ -1989,7 +2004,7 @@ export class SubjectDetector {
       });
       const avgVisibility = hasLandmarks
         ? computeScaleAwareVisibility(bestMap, frameScale)
-        : fused.primaryFace?.score ?? fused.primaryPose?.quality ?? 0.6;
+        : fused.primaryFace?.score ?? fused.primaryPose?.quality ?? 0;
 
       this.lastFaceBoxNorm = faceBoxNorm;
       return {

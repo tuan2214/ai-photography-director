@@ -108,7 +108,8 @@
     "minBoundarySpanRatio": 0.50,
     "boundaryInlierTolY": 0.045,
     "boundaryJumpMaxY": 0.14,
-    "maxJaggedRatio": 0.35
+    "maxJaggedRatio": 0.35,
+    "skyBarrierTopRatio": 0.15
   },
   "subjects": {
     "wasmBaseUrl": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm",

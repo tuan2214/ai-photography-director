@@ -466,6 +466,7 @@ export function createDirectorCore({
     if (activeModeId !== modeId) {
       activeModeId = modeId;
       lastIsPoseLocked = false;
+      perceptionPipeline?.reset();
       emitUpdate();
     }
     return activeModeId;

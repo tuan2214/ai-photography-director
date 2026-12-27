@@ -113,17 +113,20 @@ function emptySegmentation() {
  *
  * @param {{ width: number, height: number, data: ArrayLike<number> } | null} imageData
  * @param {Record<string, number>} sceneConfig
- * @param {Record<string, any>} [geometryConfig]
+ * @param {Record<string, any>} geometryConfig
  * @param {number} [aspectPxOverride] - Physical crop height / width ratio when buffer is stretched.
  */
 export function analyzeSceneSegmentation(
   imageData,
   sceneConfig,
-  geometryConfig = null,
+  geometryConfig,
   aspectPxOverride
 ) {
   if (!sceneConfig || typeof sceneConfig !== 'object') {
     throw new TypeError('sceneConfig is required');
+  }
+  if (!geometryConfig || typeof geometryConfig !== 'object') {
+    throw new TypeError('geometryConfig is required');
   }
   if (
     !imageData ||
@@ -162,6 +165,7 @@ export function analyzeSceneSegmentation(
     boundaryInlierTolY,
     boundaryJumpMaxY,
     maxJaggedRatio,
+    skyBarrierTopRatio,
   } = sceneConfig;
 
   const luma = new Float32Array(total);
@@ -226,7 +230,7 @@ export function analyzeSceneSegmentation(
     }
   }
 
-  const skyBarrierY = Math.floor(height * 0.15);
+  const skyBarrierY = Math.floor(height * skyBarrierTopRatio);
   const canStepSky = (fromIdx, toIdx, toY) => {
     if (skyCand[toIdx] !== 1 || skyMask[toIdx] !== 0) return false;
     if (toY >= skyBarrierY) {
@@ -342,10 +346,10 @@ export function analyzeSceneSegmentation(
   const hasForegroundDetail = foregroundDetailRatio >= foregroundDetailMinRatio;
 
   // Pass 4: Extract per-strip sky-to-ground/water boundary Y values and jaggedness
-  const numColsMin = Number.isFinite(geometryConfig?.numColsMin) ? geometryConfig.numColsMin : 8;
-  const numColsMax = Number.isFinite(geometryConfig?.numColsMax) ? geometryConfig.numColsMax : 24;
-  const numColsDiv = Number.isFinite(geometryConfig?.numColsDiv) ? geometryConfig.numColsDiv : 6;
-  const numCols = Math.min(numColsMax, Math.max(numColsMin, Math.floor(width / numColsDiv)));
+  const numCols = Math.min(
+    geometryConfig.numColsMax,
+    Math.max(geometryConfig.numColsMin, Math.floor(width / geometryConfig.numColsDiv))
+  );
   const stripWidth = width / numCols;
 
   /** @type {Array<{ xNorm: number, yNorm: number }>} */
@@ -422,12 +426,6 @@ export function analyzeSceneSegmentation(
     typeof aspectPxOverride === 'number' && Number.isFinite(aspectPxOverride) && aspectPxOverride > 0
       ? aspectPxOverride
       : height / width;
-  const minPairSpanX = Number.isFinite(geometryConfig?.minPairSpanX)
-    ? geometryConfig.minPairSpanX
-    : 0.1;
-  const maxCandidateLineAngleDeg = Number.isFinite(geometryConfig?.maxCandidateLineAngleDeg)
-    ? geometryConfig.maxCandidateLineAngleDeg
-    : 60;
   const tolY = Math.max(boundaryInlierTolY, 1e-4);
 
   let bestInliers = [];
@@ -438,11 +436,11 @@ export function analyzeSceneSegmentation(
     for (let j = i + 1; j < boundaryCandidates.length; j += 1) {
       const b = boundaryCandidates[j];
       const dx = b.xNorm - a.xNorm;
-      if (Math.abs(dx) < minPairSpanX) continue;
+      if (Math.abs(dx) < geometryConfig.minPairSpanX) continue;
 
       const slopeNorm = (b.yNorm - a.yNorm) / dx;
       const angleDeg = Math.atan(slopeNorm * aspectPx) * RAD_TO_DEG;
-      if (Math.abs(angleDeg) > maxCandidateLineAngleDeg) continue;
+      if (Math.abs(angleDeg) > geometryConfig.maxCandidateLineAngleDeg) continue;
 
       const inliers = [];
       let residualSum = 0;
@@ -492,11 +490,12 @@ export function analyzeSceneSegmentation(
   const meanResidual = olsResidualSum / inlierCount;
   const fitQuality = clamp(1 - meanResidual / tolY, 0, 1);
 
-  const cw = geometryConfig?.confidenceWeights;
-  const wCons = Number.isFinite(cw?.consistency) ? cw.consistency : 0.45;
-  const wStrength = Number.isFinite(cw?.strength) ? cw.strength : 0.35;
-  const wFit = Number.isFinite(cw?.fitQuality) ? cw.fitQuality : 0.2;
-  const confidence = clamp(wCons * consistency + wStrength * skySupport + wFit * fitQuality, 0, 1);
+  const cw = geometryConfig.confidenceWeights;
+  const confidence = clamp(
+    cw.consistency * consistency + cw.strength * skySupport + cw.fitQuality * fitQuality,
+    0,
+    1
+  );
 
   return {
     horizonDeg,

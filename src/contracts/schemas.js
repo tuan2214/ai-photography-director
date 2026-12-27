@@ -1052,6 +1052,7 @@ export function validateConfig(obj) {
       'boundaryInlierTolY',
       'boundaryJumpMaxY',
       'maxJaggedRatio',
+      'skyBarrierTopRatio',
     ]) {
       if (!inRange(ss[k], 0, 1)) {
         errors.push(`sceneSegmentation.${k} must be in [0, 1]`);

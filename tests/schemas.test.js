@@ -339,6 +339,7 @@ test('validateConfig rejects missing or invalid Wave 2 config keys', () => {
     'boundaryInlierTolY',
     'boundaryJumpMaxY',
     'maxJaggedRatio',
+    'skyBarrierTopRatio',
   ]) {
     for (const val of [undefined, -0.01, 1.01, '0.2']) {
       const bad = structuredClone(config);
