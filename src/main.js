@@ -222,6 +222,8 @@ function updateDebugPanel(snapshot) {
     const rawDetail = diag
       ? ` (Det:${diag.rawDetCount ?? 0}/F:${diag.rawFaceCount ?? 0}/Bg:${diag.backgroundCount ?? 0})`
       : '';
+    const groupClipTag =
+      state.mode === 'portrait' && diag?.groupEdgeClipped ? ' | GroupClip: YES' : '';
     lines.push(
       `<div>Luma: <strong>${l.frameMeanLuma.toFixed(0)}</strong> | Over: ${l.overexposedPct.toFixed(1)}% | Backlit: ${l.backlitDiff.toFixed(0)} | FaceBlown: ${l.isFaceBlownOut}</div>`
     );
@@ -229,10 +231,21 @@ function updateDebugPanel(snapshot) {
       `<div>Horizon: <strong>${g.horizonDeg.toFixed(1)}°</strong> (${escapeHtml(g.horizonSource)}) | Steady: ${g.isSteady} (${Math.round(g.steadyDurationMs ?? 0)}ms)</div>`
     );
     lines.push(
-      `<div>Person: <strong>${s.personCount}</strong>${crowdTag}${rawDetail} | ${escapeHtml(s.frameScale ?? '—')}/${escapeHtml(s.postureBase ?? '—')} | Vis: ${s.avgVisibility.toFixed(2)} | MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`
+      `<div>Person: <strong>${s.personCount}</strong>${crowdTag}${rawDetail} | ${escapeHtml(s.frameScale ?? '—')}/${escapeHtml(s.postureBase ?? '—')} | Vis: ${s.avgVisibility.toFixed(2)} | MP: ${escapeHtml(state.subjectDetectorStatus)}${groupClipTag}</div>`
     );
   } else {
     lines.push(`<div>MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`);
+  }
+
+  if (state.mode === 'landscape' && state.sceneDiagnostics) {
+    const sd = state.sceneDiagnostics;
+    lines.push(
+      `<div>Scene: Sky ${Math.round((sd.skyRatio ?? 0) * 100)}% / Water ${Math.round((sd.waterRatio ?? 0) * 100)}% / Urban ${(sd.urbanClutterScore ?? 0).toFixed(2)}</div>`
+    );
+  }
+
+  if (state.mode === 'food' && state.subjectDiagnostics) {
+    lines.push(`<div>Food: <strong>${state.subjectDiagnostics.foodCount ?? 0}</strong></div>`);
   }
 
   if (poseMetrics) {

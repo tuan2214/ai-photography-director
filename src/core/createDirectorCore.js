@@ -93,6 +93,7 @@ export function createDirectorCore({
   /** @type {FrameLoop | null} */
   let frameLoop = null;
   let unsubscribeDeviceChange = null;
+  let unsubscribeTrackEnded = null;
 
   /** @type {HTMLCanvasElement | null} */
   let subjectCanvas = null;
@@ -149,6 +150,7 @@ export function createDirectorCore({
         subjectDetectorStatus: subjectDetector ? subjectDetector.getStatus() : 'idle',
         subjectDetectorError: subjectDetector ? subjectDetector.getError() : null,
         subjectDiagnostics: perceptionPipeline ? perceptionPipeline.getLastDiagnostics() : null,
+        sceneDiagnostics: perceptionPipeline ? perceptionPipeline.getLastSceneDiagnostics() : null,
       },
     };
   }
@@ -167,6 +169,14 @@ export function createDirectorCore({
   function ensureDeviceChangeSubscription() {
     if (!camera || unsubscribeDeviceChange) return;
     unsubscribeDeviceChange = camera.onDevicesChange(() => {
+      emitUpdate();
+    });
+  }
+
+  function ensureTrackEndedSubscription() {
+    if (!camera || unsubscribeTrackEnded || typeof camera.onTrackEnded !== 'function') return;
+    unsubscribeTrackEnded = camera.onTrackEnded(() => {
+      syncCameraResetSeq();
       emitUpdate();
     });
   }
@@ -386,6 +396,7 @@ export function createDirectorCore({
     });
 
     ensureDeviceChangeSubscription();
+    ensureTrackEndedSubscription();
 
     initialized = true;
     return emitUpdate();
@@ -410,6 +421,7 @@ export function createDirectorCore({
     }
 
     ensureDeviceChangeSubscription();
+    ensureTrackEndedSubscription();
     syncCameraResetSeq();
     imu.start();
     frameLoop.start();
@@ -437,6 +449,10 @@ export function createDirectorCore({
     if (unsubscribeDeviceChange) {
       unsubscribeDeviceChange();
       unsubscribeDeviceChange = null;
+    }
+    if (unsubscribeTrackEnded) {
+      unsubscribeTrackEnded();
+      unsubscribeTrackEnded = null;
     }
     if (initialized) {
       emitUpdate();
