@@ -49,14 +49,15 @@ function scoreLighting(perception, config, options = {}) {
       ? clamp((mean - lc.frameBrightMeanMax) / Math.max(255 - lc.frameBrightMeanMax, 1e-6), 0, 1)
       : 0;
   const faceBlownPenalty = l.isFaceBlownOut ? 1 : 0;
-  const backlitPenalty = options.acceptBacklight
-    ? 0
-    : clamp(
-        ((l.backlitDiff ?? 0) - lc.backlitDiffWarn) /
-          Math.max(lc.backlitDiffBad - lc.backlitDiffWarn, 1e-6),
-        0,
-        1
-      ) * lc.backlightPenaltyScale;
+  const backlitPenalty =
+    options.acceptBacklight || options.isSunsetScene
+      ? 0
+      : clamp(
+          ((l.backlitDiff ?? 0) - lc.backlitDiffWarn) /
+            Math.max(lc.backlitDiffBad - lc.backlitDiffWarn, 1e-6),
+          0,
+          1
+        ) * lc.backlightPenaltyScale;
 
   const penalty = Math.max(
     overPenalty,
@@ -116,7 +117,11 @@ function evaluateLandscapeFramingParts(perception, config) {
           : clamp(bands.bottomDetailRatio / Math.max(lm.foregroundDetailMin, 1e-6), 0, 1);
     }
     foregroundScore = Math.min(contrastScore, detailScore);
+    const hasSkyInfo = Number.isFinite(bands.skyRatio);
+    const minSkyRatio = config?.sceneSegmentation?.minSkyTypeRatio ?? 0;
+    const hasSky = !hasSkyInfo || bands.skyRatio >= minSkyRatio;
     if (
+      hasSky &&
       Number.isFinite(bands.topMeanLuma) &&
       Number.isFinite(bands.middleMeanLuma) &&
       lm.skyGroundContrastDiffMin > 0
@@ -173,7 +178,12 @@ function lightingGuidance(perception, config, options, priority) {
       priority,
     };
   }
-  if (!options?.acceptBacklight && lc && (l?.backlitDiff ?? 0) > lc.backlitDiffWarn) {
+  if (
+    !options?.acceptBacklight &&
+    !options?.isSunsetScene &&
+    lc &&
+    (l?.backlitDiff ?? 0) > lc.backlitDiffWarn
+  ) {
     return {
       key: 'backlight',
       message: 'Đổi góc tránh ngược sáng',

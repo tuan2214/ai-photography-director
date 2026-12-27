@@ -998,6 +998,9 @@ export function validateConfig(obj) {
     if (!isFiniteNumber(g.strengthSaturationMult) || g.strengthSaturationMult <= 0) {
       errors.push('geometry.strengthSaturationMult must be a finite number > 0');
     }
+    if (!isFiniteNumber(g.visualImuMaxRollDiffDeg) || g.visualImuMaxRollDiffDeg <= 0) {
+      errors.push('geometry.visualImuMaxRollDiffDeg must be a finite number > 0');
+    }
     if (!isPlainObject(g.confidenceWeights)) {
       errors.push('geometry.confidenceWeights must be an object');
     } else {
@@ -1023,7 +1026,18 @@ export function validateConfig(obj) {
 
   if (isPlainObject(obj.sceneSegmentation)) {
     const ss = obj.sceneSegmentation;
-    for (const k of ['skyMinHueDeg', 'skyMaxHueDeg', 'waterMinHueDeg', 'waterMaxHueDeg']) {
+    for (const k of [
+      'skyMinHueDeg',
+      'skyMaxHueDeg',
+      'sunsetWarmMinHueDeg',
+      'sunsetWarmMaxHueDeg',
+      'sunsetMagentaMinHueDeg',
+      'sunsetMagentaMaxHueDeg',
+      'waterMinHueDeg',
+      'waterMaxHueDeg',
+      'reflectedWaterWarmMinHueDeg',
+      'reflectedWaterWarmMaxHueDeg',
+    ]) {
       if (!inRange(ss[k], 0, 360)) {
         errors.push(`sceneSegmentation.${k} must be in [0, 360]`);
       }
@@ -1045,6 +1059,20 @@ export function validateConfig(obj) {
     for (const k of [
       'skyMaxSatBright',
       'skyMinSatBlue',
+      'sunsetMinSat',
+      'twilightCloudMaxSat',
+      'nightSkyMaxSat',
+      'nightSkyMaxYRatio',
+      'minSkyTypeRatio',
+      'waterMinSat',
+      'reflectedWaterMinSkyRatio',
+      'reflectedWaterMinYRatio',
+      'reflectedWaterWarmMinSat',
+      'reflectedWaterDayMaxSat',
+      'sunMaxAreaRatio',
+      'sunBorderMarginX',
+      'sunBorderMarginTop',
+      'sunMaxYRatio',
       'minSkyRatioForHorizon',
       'maxUrbanVerticalClutter',
       'foregroundDetailMinRatio',
@@ -1058,14 +1086,47 @@ export function validateConfig(obj) {
         errors.push(`sceneSegmentation.${k} must be in [0, 1]`);
       }
     }
-    for (const k of ['skyMinLumaBright', 'skyMinLumaBlue', 'waterMinLuma']) {
+    for (const k of [
+      'skyMinLumaBright',
+      'skyMinLumaBlue',
+      'sunsetMinLuma',
+      'twilightCloudMinLuma',
+      'nightSkyMaxTopLuma',
+      'nightSkyMaxBotLuma',
+      'nightSkyMaxLuma',
+      'skyStepLumaFloor',
+      'waterMinLuma',
+      'reflectedWaterMinLuma',
+      'reflectedWaterDayMinLuma',
+      'sunPeakMinLuma',
+    ]) {
       if (!inRange(ss[k], 0, 255)) {
         errors.push(`sceneSegmentation.${k} must be in [0, 255]`);
       }
     }
-    for (const k of ['waterMaxVertGrad', 'urbanVertGradMin', 'foregroundEdgeGradMin']) {
+    for (const k of [
+      'skyMinTopBotLumaDiff',
+      'skyMaxCameraPitchDeg',
+      'sunsetMaxLocalGrad',
+      'twilightCloudMaxLocalGrad',
+      'nightSkyMaxLocalGrad',
+      'skySeedMaxGrad',
+      'skyStepLumaDropMax',
+      'nightSkyStepDiffMax',
+      'waterMaxHorizGrad',
+      'waterMaxVertGrad',
+      'reflectedWaterMaxHorizGrad',
+      'reflectedWaterMaxVertGrad',
+      'urbanVertGradMin',
+      'foregroundEdgeGradMin',
+    ]) {
       if (!isFiniteNumber(ss[k]) || ss[k] < 0) {
         errors.push(`sceneSegmentation.${k} must be a finite number >= 0`);
+      }
+    }
+    for (const k of ['skySeedRows', 'sunMinPixels']) {
+      if (!Number.isInteger(ss[k]) || ss[k] < 1) {
+        errors.push(`sceneSegmentation.${k} must be an integer >= 1`);
       }
     }
   } else if ('sceneSegmentation' in obj) {
@@ -1167,6 +1228,44 @@ export function validateConfig(obj) {
           errors.push(`subjects.foodCategories[${i}] must be a non-empty string`);
         }
       }
+    }
+    if (!Array.isArray(s.tabletopPropCategories)) {
+      errors.push('subjects.tabletopPropCategories must be an array of non-empty strings');
+    } else {
+      for (let i = 0; i < s.tabletopPropCategories.length; i += 1) {
+        if (!isNonEmptyString(s.tabletopPropCategories[i])) {
+          errors.push(`subjects.tabletopPropCategories[${i}] must be a non-empty string`);
+        }
+      }
+    }
+    if (typeof s.landscapeSkipObjectDetector !== 'boolean') {
+      errors.push('subjects.landscapeSkipObjectDetector must be a boolean');
+    }
+    if (!Number.isInteger(s.foodSalienceBorderPx) || s.foodSalienceBorderPx < 1) {
+      errors.push('subjects.foodSalienceBorderPx must be an integer >= 1');
+    }
+    if (!isFiniteNumber(s.foodSalienceMinColorDist) || s.foodSalienceMinColorDist < 0) {
+      errors.push('subjects.foodSalienceMinColorDist must be a finite number >= 0');
+    }
+    for (const k of [
+      'foodSalienceMinPixelRatio',
+      'foodSalienceMaxAreaRatio',
+      'foodSalienceClipLowPct',
+      'foodSalienceClipHighPct',
+      'mixedFoodDominantAreaRatio',
+      'mixedBgPersonMaxHeight',
+      'mixedFoodBottomYMin',
+    ]) {
+      if (!inRange(s[k], 0, 1)) {
+        errors.push(`subjects.${k} must be in [0, 1]`);
+      }
+    }
+    if (
+      inRange(s.foodSalienceClipLowPct, 0, 1) &&
+      inRange(s.foodSalienceClipHighPct, 0, 1) &&
+      s.foodSalienceClipLowPct >= s.foodSalienceClipHighPct
+    ) {
+      errors.push('subjects.foodSalienceClipLowPct must be < subjects.foodSalienceClipHighPct');
     }
     for (const k of ['landmarkFilterMinCutoff', 'landmarkFilterDCutoff']) {
       if (!isFiniteNumber(s[k]) || s[k] <= 0) {
@@ -1285,6 +1384,12 @@ export function validateConfig(obj) {
       }
       if (!inRange(obj.modes.landscape.waterReflectionRatioMin, 0, 1)) {
         errors.push('modes.landscape.waterReflectionRatioMin must be in [0, 1]');
+      }
+      if (!inRange(obj.modes.landscape.sunPowerPointTolerance, 0, 1)) {
+        errors.push('modes.landscape.sunPowerPointTolerance must be in [0, 1]');
+      }
+      if (!inRange(obj.modes.landscape.horizonAlignTolerance, 0, 1)) {
+        errors.push('modes.landscape.horizonAlignTolerance must be in [0, 1]');
       }
     }
     if (isPlainObject(obj.modes.food)) {

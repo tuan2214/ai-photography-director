@@ -19,6 +19,7 @@ import { generalMode } from '../layer4/modes/general.js';
 import { portraitMode } from '../layer4/modes/portrait.js';
 import { landscapeMode } from '../layer4/modes/landscape.js';
 import { foodMode } from '../layer4/modes/food.js';
+import { computeCompositionOverlay } from '../layer4/compositionOverlay.js';
 
 const MODE_REGISTRY = Object.freeze({
   general: generalMode,
@@ -114,6 +115,7 @@ export function createDirectorCore({
   let lastEvaluation = null;
   let lastPoseFeedback = null;
   let lastPoseMetrics = null;
+  let lastVisualGuides = null;
   let lastMetrics = { renderFps: 0, lastAnalysisMs: 0, analysisHz: 0, analysisCount: 0 };
   let lastImuPermission = null;
 
@@ -136,6 +138,7 @@ export function createDirectorCore({
       evaluation: lastEvaluation,
       poseFeedback: lastPoseFeedback,
       poseMetrics: lastPoseMetrics,
+      visualGuides: lastVisualGuides,
       metrics: lastMetrics,
       state: {
         initialized,
@@ -193,6 +196,7 @@ export function createDirectorCore({
     lastEvaluation = null;
     lastPoseFeedback = null;
     lastPoseMetrics = null;
+    lastVisualGuides = null;
   }
 
   function syncCameraResetSeq() {
@@ -280,7 +284,14 @@ export function createDirectorCore({
       imageData,
       imageSource,
       mode: activeModeId,
+      hasImu: Boolean(imuState?.hasImu),
     });
+
+    const sceneDiag = perceptionPipeline.getLastSceneDiagnostics();
+    const subjectDiag = perceptionPipeline.getLastDiagnostics();
+    const isSunsetScene = Boolean(
+      sceneDiag && (sceneDiag.skyType === 'sunset' || sceneDiag.sunPointNorm)
+    );
 
     const modeSpec = MODE_REGISTRY[activeModeId] || MODE_REGISTRY.general;
     const evaluation = evaluationEngine.evaluate({
@@ -291,6 +302,7 @@ export function createDirectorCore({
         poseEnabled,
         acceptBacklight,
         isPoseLocked: lastIsPoseLocked,
+        isSunsetScene,
       },
     });
 
@@ -316,12 +328,22 @@ export function createDirectorCore({
         })
       : null;
 
+    const visualGuides = computeCompositionOverlay({
+      frameMeta,
+      perception,
+      evaluation,
+      sceneDiagnostics: sceneDiag,
+      subjectDiagnostics: subjectDiag,
+      config,
+    });
+
     lastIsPoseLocked = poseFeedback.isPoseLocked;
     lastFrameMeta = frameMeta;
     lastPerception = perception;
     lastEvaluation = evaluation;
     lastPoseFeedback = poseFeedback;
     lastPoseMetrics = poseMetrics;
+    lastVisualGuides = visualGuides;
     lastMetrics = frameLoop ? frameLoop.getMetrics() : lastMetrics;
 
     emitUpdate();
@@ -378,6 +400,7 @@ export function createDirectorCore({
             perception: lastPerception,
             evaluation: lastEvaluation,
             poseFeedback: lastPoseFeedback,
+            visualGuides: lastVisualGuides,
             metrics,
           });
         }

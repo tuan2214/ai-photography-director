@@ -575,3 +575,53 @@ test('portraitMode and generalMode emit directional framing messages keeping key
     'Hạ nhẹ khung bớt thừa trên đầu'
   );
 });
+
+test('landscapeMode skips sky_ground_ratio indoors and suppresses backlight when isSunsetScene is true', () => {
+  const indoor = basePerception({
+    lighting: {
+      backlitDiff: 5,
+      bands: {
+        topMeanLuma: 120,
+        middleMeanLuma: 115,
+        bottomMeanLuma: 110,
+        bottomContrast: 25,
+        centerMeanLuma: 115,
+        centerShadowPct: 5,
+        skyRatio: 0,
+        waterRatio: 0,
+        bottomDetailRatio: 0.2,
+      },
+    },
+    geometry: { horizonYNorm: null, horizonSource: 'imu', horizonDeg: 0 },
+  });
+  const indoorScores = landscapeMode.evaluateFactors({ perception: indoor, config, options: {} });
+  assert.equal(indoorScores.framing, 1);
+  assert.equal(
+    landscapeMode.guidanceFor('framing', { perception: indoor, config, options: {}, score: 1 }).key,
+    'horizon_thirds'
+  );
+
+  const sunsetBacklit = basePerception({
+    lighting: { backlitDiff: config.lighting.backlitDiffBad + 15 },
+  });
+  const normalBacklitScore = landscapeMode.evaluateFactors({
+    perception: sunsetBacklit,
+    config,
+    options: { isSunsetScene: false },
+  }).lighting;
+  const sunsetBacklitScore = landscapeMode.evaluateFactors({
+    perception: sunsetBacklit,
+    config,
+    options: { isSunsetScene: true },
+  }).lighting;
+  assert.ok(normalBacklitScore < 0.5);
+  assert.equal(sunsetBacklitScore, 1);
+  const sunsetGuidance = landscapeMode.guidanceFor('lighting', {
+    perception: sunsetBacklit,
+    config,
+    options: { isSunsetScene: true },
+    score: sunsetBacklitScore,
+  });
+  assert.notEqual(sunsetGuidance.key, 'backlight');
+});
+

@@ -17,13 +17,19 @@ app.innerHTML = `
       <canvas id="overlay-canvas" class="overlay-canvas"></canvas>
     </div>
 
-    <aside id="debug-panel" class="debug-panel" aria-live="polite">Đang đọc thông số...</aside>
+    <div id="status-pill" aria-live="polite" style="position:absolute;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;max-width:calc(100vw - 28px);padding:5px 12px;border-radius:999px;background:rgba(0,0,0,0.52);border:1px solid rgba(255,255,255,0.2);color:#fff;font-size:0.78rem;font-weight:600;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;z-index:6;backdrop-filter:blur(6px);">
+      <span id="status-dot" style="width:7px;height:7px;border-radius:50%;flex-shrink:0;background:rgba(255,255,255,0.55);"></span>
+      <span id="status-text" style="overflow:hidden;text-overflow:ellipsis;">Sẵn sàng căn khung</span>
+    </div>
 
-    <button id="update-banner" class="update-banner" type="button" hidden>
+    <aside id="debug-panel" class="debug-panel" aria-live="polite" hidden style="top:max(48px,calc(env(safe-area-inset-top) + 38px));max-width:min(360px,calc(100vw - 24px));z-index:5;">Đang đọc thông số...</aside>
+
+    <button id="update-banner" class="update-banner" type="button" hidden style="z-index:7;">
       Có bản mới, bấm để tải
     </button>
 
     <div style="position:absolute;right:max(14px,env(safe-area-inset-right));bottom:max(88px,calc(env(safe-area-inset-bottom) + 74px));display:flex;gap:6px;z-index:5;">
+      <button id="debug-btn" class="control-btn" type="button">Debug</button>
       <button id="mode-btn" class="control-btn" type="button">Chung</button>
       <button id="pose-btn" class="control-btn" type="button" hidden>Dáng</button>
     </div>
@@ -47,7 +53,10 @@ const viewportFrame = document.querySelector('#viewport-frame');
 const videoEl = document.querySelector('#camera-video');
 const canvasEl = document.querySelector('#overlay-canvas');
 const ctx = canvasEl.getContext('2d');
+const statusDot = document.querySelector('#status-dot');
+const statusText = document.querySelector('#status-text');
 const debugPanel = document.querySelector('#debug-panel');
+const debugBtn = document.querySelector('#debug-btn');
 const ratioGroup = document.querySelector('#ratio-group');
 const captureBtn = document.querySelector('#capture-btn');
 const updateBanner = document.querySelector('#update-banner');
@@ -71,16 +80,313 @@ function resizeOverlayCanvas() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
-function drawHorizon(imuState) {
-  const config = core.getConfig();
-  const width = canvasEl.clientWidth;
-  const height = canvasEl.clientHeight;
-  if (!width || !height || !imuState?.hasImu || !config) {
-    ctx.clearRect(0, 0, width || 0, height || 0);
-    return;
+function drawDoubleStrokeLine(x1, y1, x2, y2, color, lineWidth = 1.5, dash = null) {
+  ctx.save();
+  if (dash) ctx.setLineDash(dash);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.42)';
+  ctx.lineWidth = lineWidth + 2;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCornerBrackets(x, y, w, h, color, lineWidth = 2.2) {
+  const len = Math.max(10, Math.min(26, Math.min(w, h) * 0.24));
+  const corners = [
+    [x, y + len, x, y, x + len, y],
+    [x + w - len, y, x + w, y, x + w, y + len],
+    [x, y + h - len, x, y + h, x + len, y + h],
+    [x + w - len, y + h, x + w, y + h, x + w, y + h - len],
+  ];
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.lineWidth = lineWidth + 2.2;
+  ctx.beginPath();
+  for (let i = 0; i < corners.length; i += 1) {
+    const c = corners[i];
+    ctx.moveTo(c[0], c[1]);
+    ctx.lineTo(c[2], c[3]);
+    ctx.lineTo(c[4], c[5]);
+  }
+  ctx.stroke();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  for (let i = 0; i < corners.length; i += 1) {
+    const c = corners[i];
+    ctx.moveTo(c[0], c[1]);
+    ctx.lineTo(c[2], c[3]);
+    ctx.lineTo(c[4], c[5]);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawChevron(cx, cy, direction, color) {
+  const hw = 9;
+  const hh = 5;
+  const dy = direction === 'up' ? -hh : hh;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+  ctx.lineWidth = 4.4;
+  ctx.beginPath();
+  ctx.moveTo(cx - hw, cy - dy * 0.6);
+  ctx.lineTo(cx, cy + dy);
+  ctx.lineTo(cx + hw, cy - dy * 0.6);
+  ctx.stroke();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(cx - hw, cy - dy * 0.6);
+  ctx.lineTo(cx, cy + dy);
+  ctx.lineTo(cx + hw, cy - dy * 0.6);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCompositionGuides(visualGuides, width, height) {
+  if (!visualGuides) return;
+
+  // 1. Subtle 1/3 rule-of-thirds grid
+  const gx = visualGuides.grid?.thirdsX;
+  const gy = visualGuides.grid?.thirdsY;
+  if (Array.isArray(gx) && Array.isArray(gy)) {
+    for (let i = 0; i < gx.length; i += 1) {
+      const px = gx[i] * width;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.16)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, height);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, height);
+      ctx.stroke();
+      ctx.restore();
+    }
+    for (let i = 0; i < gy.length; i += 1) {
+      const py = gy[i] * height;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.16)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, py);
+      ctx.lineTo(width, py);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, py);
+      ctx.lineTo(width, py);
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
-  ctx.clearRect(0, 0, width, height);
+  // 2. Landscape / outdoor horizon snap line, live horizon, chevron, sun & foreground cue
+  const hg = visualGuides.horizonGuide;
+  if (hg) {
+    const targetY = hg.targetYNorm * height;
+    const snapColor = hg.aligned ? '#22c55e' : 'rgba(224, 242, 254, 0.78)';
+    if (hg.aligned) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(34, 197, 94, 0.55)';
+      ctx.shadowBlur = 8;
+      drawDoubleStrokeLine(width * 0.08, targetY, width * 0.92, targetY, snapColor, 2.2, [8, 6]);
+      ctx.restore();
+    } else {
+      drawDoubleStrokeLine(width * 0.08, targetY, width * 0.92, targetY, snapColor, 1.5, [7, 6]);
+    }
+
+    if (Number.isFinite(hg.detectedYNorm)) {
+      const detY = hg.detectedYNorm * height;
+      const lineHalf = width * 0.36;
+      const detColor = hg.aligned ? '#22c55e' : '#fbbf24';
+      ctx.save();
+      ctx.translate(width / 2, detY);
+      ctx.rotate(((hg.detectedAngleDeg || 0) * Math.PI) / 180);
+      drawDoubleStrokeLine(-lineHalf, 0, lineHalf, 0, detColor, 2);
+      ctx.restore();
+
+      if (hg.direction === 'up' || hg.direction === 'down') {
+        const chevY = hg.direction === 'up' ? Math.max(24, detY - 16) : Math.min(height - 24, detY + 16);
+        drawChevron(width / 2, chevY, hg.direction, '#fbbf24');
+      }
+    }
+  }
+
+  const sg = visualGuides.sunGuide;
+  if (sg?.currentNorm && sg?.targetNorm) {
+    const sx = sg.currentNorm.x * width;
+    const sy = sg.currentNorm.y * height;
+    const tx = sg.targetNorm.x * width;
+    const ty = sg.targetNorm.y * height;
+    const base = Math.min(width, height);
+    const sunR = Math.max(10, Math.min(28, (sg.currentNorm.radiusNorm || 0.035) * base * 1.35));
+    const targetR = Math.max(12, Math.min(20, base * 0.045));
+    const sunColor = sg.aligned ? '#22c55e' : '#fbbf24';
+
+    if (!sg.aligned) {
+      drawDoubleStrokeLine(sx, sy, tx, ty, 'rgba(251, 191, 36, 0.72)', 1.3, [4, 5]);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.arc(tx, ty, targetR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(tx, ty, targetR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(sx, sy, sunR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = sunColor;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(sx, sy, sunR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const fg = visualGuides.foregroundCue;
+  if (fg?.needsForeground) {
+    const fy = (fg.zoneYStart ?? 0.6667) * height;
+    const fh = Math.max(20, height * 0.94 - fy);
+    drawCornerBrackets(width * 0.07, fy, width * 0.86, fh, 'rgba(251, 191, 36, 0.68)', 1.8);
+  }
+
+  // 3. Target point crosshair / dot (food center crosshair or person/group snap dot)
+  if (visualGuides.targetPointNorm) {
+    const tx = visualGuides.targetPointNorm.x * width;
+    const ty = visualGuides.targetPointNorm.y * height;
+    if (visualGuides.mode === 'food') {
+      const arm = 10;
+      drawDoubleStrokeLine(tx - arm, ty, tx + arm, ty, 'rgba(255, 255, 255, 0.82)', 1.4);
+      drawDoubleStrokeLine(tx, ty - arm, tx, ty + arm, 'rgba(255, 255, 255, 0.82)', 1.4);
+    } else {
+      ctx.save();
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.beginPath();
+      ctx.arc(tx, ty, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.beginPath();
+      ctx.arc(tx, ty, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // 4. Subject corner brackets (food / person / group)
+  const boxes = visualGuides.subjectBoxes;
+  if (Array.isArray(boxes)) {
+    for (let i = 0; i < boxes.length; i += 1) {
+      const item = boxes[i];
+      if (!item?.box) continue;
+      let color = item.role === 'food' ? '#f59e0b' : '#e0f2fe';
+      if (item.clipped) color = '#f87171';
+      else if (item.aligned) color = '#22c55e';
+      drawCornerBrackets(
+        item.box.x * width,
+        item.box.y * height,
+        item.box.w * width,
+        item.box.h * height,
+        color,
+        2.2
+      );
+    }
+  }
+
+  // 5. Compact left-edge 45° / 90° pitch gauge bar in food mode
+  const pg = visualGuides.pitchGuide;
+  if (pg) {
+    const barX = Math.max(14, width * 0.045);
+    const barTop = height * 0.3;
+    const barH = height * 0.4;
+    const barBot = barTop + barH;
+    const pitchToY = (deg) => {
+      const clamped = Math.max(0, Math.min(95, deg));
+      return barBot - (clamped / 95) * barH;
+    };
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(barX, barTop);
+    ctx.lineTo(barX, barBot);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(barX, barTop);
+    ctx.lineTo(barX, barBot);
+    ctx.stroke();
+
+    // Ticks for 45° and 90°
+    const y45 = pitchToY(45);
+    const y90 = pitchToY(90);
+    drawDoubleStrokeLine(barX - 5, y45, barX + 6, y45, 'rgba(255,255,255,0.85)', 1.6);
+    drawDoubleStrokeLine(barX - 5, y90, barX + 6, y90, 'rgba(255,255,255,0.85)', 1.6);
+
+    ctx.font = '600 10px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    ctx.fillText('90°', barX + 9, y90 + 4);
+    ctx.fillText('45°', barX + 9, y45 + 4);
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fillText('90°', barX + 8, y90 + 3);
+    ctx.fillText('45°', barX + 8, y45 + 3);
+
+    const curY = pitchToY(pg.pitchDeg ?? 0);
+    const dotColor = pg.aligned ? '#22c55e' : '#f59e0b';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+    ctx.beginPath();
+    ctx.arc(barX, curY, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = dotColor;
+    ctx.beginPath();
+    ctx.arc(barX, curY, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawAppleLevel(imuState, width, height) {
+  const config = core.getConfig();
+  if (!imuState?.hasImu || !config) return;
 
   const { fadeStartDeg, hideDeg } = config.horizon;
   const smoothRoll = imuState.smoothRollDeg;
@@ -138,6 +444,16 @@ function drawHorizon(imuState) {
   ctx.restore();
 }
 
+function drawOverlay(imuState, visualGuides) {
+  const width = canvasEl.clientWidth;
+  const height = canvasEl.clientHeight;
+  ctx.clearRect(0, 0, width || 0, height || 0);
+  if (!width || !height) return;
+
+  drawCompositionGuides(visualGuides, width, height);
+  drawAppleLevel(imuState, width, height);
+}
+
 function renderRatioButtons(activeRatioId) {
   const config = core.getConfig();
   if (!config) return;
@@ -173,6 +489,35 @@ function fmtOptDeg(value) {
   return Number.isFinite(value) ? `${value.toFixed(0)}°` : '—';
 }
 
+const SKY_TYPE_LABELS = Object.freeze({
+  day: 'Ngày',
+  sunset: 'Hoàng hôn',
+  night: 'Đêm',
+  none: 'Không',
+});
+
+const SCENE_CONTEXT_LABELS = Object.freeze({
+  general: 'Chung',
+  landscape_outdoor: 'Phong cảnh',
+  person_solo: 'Chân dung đơn',
+  person_group: 'Nhóm người',
+  food_only: 'Đồ ăn',
+  food_with_diner_bg: 'Đồ ăn (người phía sau)',
+  person_with_food: 'Người + đồ ăn',
+});
+
+function updateStatusPill(snapshot, modeLabel) {
+  const ev = snapshot?.evaluation;
+  if (ev?.phase === 'READY_TO_SHOOT') {
+    statusDot.style.background = '#22c55e';
+    statusText.textContent = 'Sẵn sàng';
+    return;
+  }
+  const msg = ev?.activeGuidance?.message;
+  statusDot.style.background = msg ? '#fbbf24' : 'rgba(255,255,255,0.55)';
+  statusText.textContent = msg ? `${modeLabel} · ${msg}` : modeLabel;
+}
+
 function updateDebugPanel(snapshot) {
   if (!snapshot) return;
   const config = core.getConfig();
@@ -185,10 +530,14 @@ function updateDebugPanel(snapshot) {
   }
   const modes = core.getAvailableModes();
   const currentModeObj = modes.find((m) => m.id === state.mode);
-  modeBtn.textContent = currentModeObj ? currentModeObj.label : state.mode;
+  const modeLabel = currentModeObj ? currentModeObj.label : state.mode;
+  modeBtn.textContent = modeLabel;
   poseBtn.hidden = state.mode !== 'portrait';
   poseBtn.classList.toggle('is-active', Boolean(state.poseEnabled));
   poseBtn.textContent = state.poseEnabled ? 'Dáng: Bật' : 'Dáng: Tắt';
+  updateStatusPill(snapshot, modeLabel);
+
+  if (debugPanel.hidden) return;
 
   const videoRes =
     cam?.videoWidth && cam?.videoHeight ? `${cam.videoWidth} × ${cam.videoHeight}` : '—';
@@ -213,11 +562,11 @@ function updateDebugPanel(snapshot) {
     `<div>${perfLine}</div>`,
   ];
 
+  const diag = state.subjectDiagnostics;
   if (perception) {
     const l = perception.lighting;
     const g = perception.geometry;
     const s = perception.subjects;
-    const diag = state.subjectDiagnostics;
     const crowdTag = diag?.isCrowd ? ' (đông người)' : '';
     const rawDetail = diag
       ? ` (Det:${diag.rawDetCount ?? 0}/F:${diag.rawFaceCount ?? 0}/Bg:${diag.backgroundCount ?? 0})`
@@ -237,15 +586,23 @@ function updateDebugPanel(snapshot) {
     lines.push(`<div>MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`);
   }
 
-  if (state.mode === 'landscape' && state.sceneDiagnostics) {
+  if (state.sceneDiagnostics) {
     const sd = state.sceneDiagnostics;
+    const skyLabel = SKY_TYPE_LABELS[sd.skyType] || 'Không';
+    const sunTag = sd.sunPointNorm ? ' | Mặt trời ✓' : '';
     lines.push(
-      `<div>Scene: Sky ${Math.round((sd.skyRatio ?? 0) * 100)}% / Water ${Math.round((sd.waterRatio ?? 0) * 100)}% / Urban ${(sd.urbanClutterScore ?? 0).toFixed(2)}</div>`
+      `<div>Cảnh: Trời <strong>${Math.round((sd.skyRatio ?? 0) * 100)}%</strong> (${skyLabel}) | Nước ${Math.round((sd.waterRatio ?? 0) * 100)}% | Rối nhà/cột ${(sd.urbanClutterScore ?? 0).toFixed(2)}${sunTag}</div>`
     );
   }
 
-  if (state.mode === 'food' && state.subjectDiagnostics) {
-    lines.push(`<div>Food: <strong>${state.subjectDiagnostics.foodCount ?? 0}</strong></div>`);
+  if (diag?.sceneContext) {
+    const ctxLabel = SCENE_CONTEXT_LABELS[diag.sceneContext] || diag.sceneContext;
+    lines.push(`<div>Bối cảnh: <strong>${escapeHtml(ctxLabel)}</strong></div>`);
+  }
+
+  if (state.mode === 'food' || (diag?.foodCount ?? 0) > 0) {
+    const srcLabel = diag?.foodSource === 'salience' ? 'Tách nền' : diag?.foodSource === 'detector' ? 'AI' : 'Không';
+    lines.push(`<div>Food: <strong>${diag?.foodCount ?? 0}</strong> (${srcLabel})</div>`);
   }
 
   if (poseMetrics) {
@@ -281,9 +638,9 @@ function updateDebugPanel(snapshot) {
 const core = createDirectorCore({
   videoEl,
   viewportFrameEl: viewportFrame,
-  onRenderFrame: ({ imuState }) => {
+  onRenderFrame: ({ imuState, visualGuides }) => {
     if (!cameraStage.hidden) {
-      drawHorizon(imuState);
+      drawOverlay(imuState, visualGuides);
     }
   },
   onUpdate: (snapshot) => {
@@ -296,6 +653,14 @@ const core = createDirectorCore({
       lastErrorNote = err.message || err.name;
     }
   },
+});
+
+debugBtn.addEventListener('click', () => {
+  debugPanel.hidden = !debugPanel.hidden;
+  debugBtn.classList.toggle('is-active', !debugPanel.hidden);
+  if (!debugPanel.hidden) {
+    updateDebugPanel(core.getSnapshot());
+  }
 });
 
 modeBtn.addEventListener('click', () => {

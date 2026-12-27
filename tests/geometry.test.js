@@ -296,3 +296,79 @@ test('analyzeSceneSegmentation requires sceneConfig and geometryConfig and appli
     `expected skyBarrierTopRatio=0.20 skyRatio (${highBarrier.skyRatio}) > 0.05 (${lowBarrier.skyRatio})`
   );
 });
+
+test('analyzeSceneSegmentation classifies night/sunset sky, enforces pitch gate, rejects indoor tile water, detects sun disc vs border glare, and guards IMU roll', () => {
+  const w = 160;
+  const h = 90;
+
+  // 1. Night sky (top dark smooth, bottom dimly lit buildings)
+  const night = makeColorScene(w, h, (x, y) => {
+    if (y < 32) return [18, 22, 34];
+    return x % 16 < 8 ? [55, 45, 35] : [80, 65, 50];
+  });
+  const nightRes = analyzeSceneSegmentation(night, config.sceneSegmentation, config.geometry);
+  assert.equal(nightRes.skyType, 'night');
+  assert.ok(nightRes.skyRatio >= 0.25, `night skyRatio=${nightRes.skyRatio}`);
+
+  // 2. Sunset sky with reflected warm ocean and compact interior sun disc
+  const sunsetOcean = makeColorScene(w, h, (x, y) => {
+    const dx = x - 88;
+    const dy = y - 26;
+    if (dx * dx + dy * dy <= 6 * 6) return [255, 250, 235]; // sun disc
+    if (y < 42) return [245, 145, 90]; // smooth warm sunset sky (~169 luma)
+    return [195, 118, 68]; // smooth warm reflected ocean (~135 luma)
+  });
+  const sunsetRes = analyzeSceneSegmentation(sunsetOcean, config.sceneSegmentation, config.geometry);
+  assert.equal(sunsetRes.skyType, 'sunset');
+  assert.ok(sunsetRes.skyRatio >= 0.4, `sunset skyRatio=${sunsetRes.skyRatio}`);
+  assert.ok(sunsetRes.waterRatio > 0.1, `reflected sunset waterRatio=${sunsetRes.waterRatio}`);
+  assert.ok(sunsetRes.sunPointNorm !== null, 'expected sunPointNorm on sunset ocean');
+  assert.ok(Math.abs(sunsetRes.sunPointNorm.x - 88 / w) < 0.05);
+
+  // 3. Border glare rejected as sun disc
+  const borderGlare = makeColorScene(w, h, (x, y) => {
+    if (x < 6 && y < 20) return [255, 255, 255]; // border glare inside margin
+    if (y < 45) return [230, 125, 75];
+    return [50, 40, 35];
+  });
+  const glareRes = analyzeSceneSegmentation(borderGlare, config.sceneSegmentation, config.geometry);
+  assert.equal(glareRes.sunPointNorm, null);
+
+  // 4. Pitch gate blocks sky detection when tilted steeply downward (food/tabletop)
+  const pitchedSky = analyzeSceneSegmentation(
+    sunsetOcean,
+    config.sceneSegmentation,
+    config.geometry,
+    undefined,
+    { pitchDeg: 35 }
+  );
+  assert.equal(pitchedSky.skyRatio, 0);
+  assert.equal(pitchedSky.skyType, 'none');
+
+  // 5. Indoor beige/grey tile floor produces 0% false water
+  const indoorTiles = makeColorScene(w, h, (x, y) => {
+    if (y < 30) return [170, 165, 155]; // ceiling/wall
+    const seam = x % 24 === 0 || y % 20 === 0;
+    return seam ? [110, 105, 98] : [168, 162, 150]; // neutral beige/grey tiles
+  });
+  const indoorRes = analyzeSceneSegmentation(indoorTiles, config.sceneSegmentation, config.geometry);
+  assert.equal(indoorRes.waterRatio, 0, `expected 0 water on indoor tiles, got ${indoorRes.waterRatio}`);
+
+  // 6. IMU-roll guard when hasImu === true overrides disagreeing visual roll while keeping horizonYNorm
+  const tiltedSky = makeColorScene(w, h, (x, y) => {
+    const hy = 30 + (x - w / 2) * Math.tan((9 * Math.PI) / 180);
+    return y < hy ? [135, 190, 245] : [60, 75, 40];
+  });
+  const tracker = new GeometryTracker(config);
+  const guarded = tracker.update({
+    imageData: tiltedSky,
+    imuState: { rollDeg: 0, pitchDeg: 0, shakeScore: 0, hasImu: true },
+    timestampMs: 1000,
+    mode: 'landscape',
+  });
+  assert.equal(guarded.horizonDeg, 0);
+  assert.equal(guarded.horizonSource, 'ai_segmentation');
+  assert.ok(Number.isFinite(guarded.horizonYNorm));
+  assert.equal(tracker.getLastSceneDiagnostics().visualMethod, 'imu_roll_semantic_y');
+});
+

@@ -654,3 +654,102 @@ test('createDirectorCore.setMode resets perceptionPipeline diagnostics and anti-
     else delete globalThis.document;
   }
 });
+
+test('PerceptionPipeline runs food salience fallback, focuses dish on food_with_diner_bg, and forwards hasImu', () => {
+  // 1. Food salience fallback when detector finds 0 food on a contrasting plate over neutral table
+  const w = 120;
+  const h = 90;
+  const plateData = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const dx = x - 60;
+      const dy = y - 48;
+      const isDish = dx * dx + dy * dy < 22 * 22;
+      const p = (y * w + x) * 4;
+      plateData[p] = isDish ? 220 : 60;
+      plateData[p + 1] = isDish ? 80 : 65;
+      plateData[p + 2] = isDish ? 50 : 70;
+      plateData[p + 3] = 255;
+    }
+  }
+  const emptyDetector = {
+    detectWithFaceBox: () => ({
+      subjects: {
+        personCount: 0,
+        primaryBoxNorm: null,
+        frameScale: null,
+        postureBase: null,
+        clippedJoints: [],
+        faceIssues: [],
+        avgVisibility: 0,
+        landmarks2D: {},
+      },
+      faceBoxNorm: null,
+      diagnostics: { rawPersonCount: 0, foodCount: 0, foodBoxNorm: null, foodBoxes: [], foodSource: 'none', lastStage: 'food_scan' },
+    }),
+  };
+  const salPipe = new PerceptionPipeline({ config, subjectDetector: emptyDetector });
+  const salOut = salPipe.analyze({
+    frameMeta: { timestampMs: 1000, cameraResetSeq: 0, analysisSize: { width: 320, height: 240 }, imu: { rollDeg: 0, pitchDeg: 50, shakeScore: 0 } },
+    imageData: { width: w, height: h, data: plateData },
+    imageSource: {},
+    mode: 'food',
+    hasImu: true,
+  });
+  const salDiag = salPipe.getLastDiagnostics();
+  assert.equal(salDiag.foodCount, 1);
+  assert.equal(salDiag.foodSource, 'salience');
+  assert.equal(salDiag.sceneContext, 'food_only');
+  assert.ok(salOut.subjects.primaryBoxNorm !== null);
+
+  // 2. General mode: food_with_diner_bg focuses primaryBoxNorm on dish and clears clippedJoints
+  const foodBox = { x: 0.1, y: 0.42, w: 0.65, h: 0.48 };
+  const mixedDetector = {
+    detectWithFaceBox: () => ({
+      subjects: {
+        personCount: 1,
+        primaryBoxNorm: { x: 0.25, y: 0.0, w: 0.4, h: 0.3 },
+        frameScale: 'half_body',
+        postureBase: 'sitting',
+        clippedJoints: ['left_wrist'],
+        faceIssues: [],
+        avgVisibility: 0.5,
+        landmarks2D: {},
+      },
+      faceBoxNorm: null,
+      diagnostics: {
+        rawPersonCount: 1,
+        primaryPersonBoxNorm: { x: 0.25, y: 0.0, w: 0.4, h: 0.3 },
+        foodCount: 2,
+        foodBoxNorm: foodBox,
+        foodBoxes: [foodBox],
+        foodSource: 'detector',
+        lastStage: 'scan',
+      },
+    }),
+  };
+  const mixedPipe = new PerceptionPipeline({ config, subjectDetector: mixedDetector });
+  const mixedOut = mixedPipe.analyze({
+    frameMeta: { timestampMs: 1000, cameraResetSeq: 0, analysisSize: { width: 320, height: 240 }, imu: { rollDeg: 0, pitchDeg: 35, shakeScore: 0 } },
+    imageData: makeSolidImage(160, 90, 120),
+    imageSource: {},
+    mode: 'general',
+    hasImu: true,
+  });
+  assert.equal(mixedPipe.getLastDiagnostics().sceneContext, 'food_with_diner_bg');
+  assert.deepEqual(mixedOut.subjects.primaryBoxNorm, foodBox);
+  assert.deepEqual(mixedOut.subjects.clippedJoints, []);
+
+  // 3. hasImu forwarding triggers IMU-roll guard when visual horizon disagrees with real IMU roll
+  const tiltedSky = makeHorizonImage(160, 90, (x) => 30 + (x - 80) * Math.tan((9 * Math.PI) / 180), 220, 70);
+  const imuPipe = new PerceptionPipeline({ config });
+  const imuOut = imuPipe.analyze({
+    frameMeta: { timestampMs: 1000, cameraResetSeq: 0, analysisSize: { width: 160, height: 90 }, imu: { rollDeg: 0, pitchDeg: 0, shakeScore: 0 } },
+    imageData: tiltedSky,
+    mode: 'landscape',
+    hasImu: true,
+  });
+  assert.equal(imuOut.geometry.horizonDeg, 0);
+  assert.equal(imuPipe.getLastSceneDiagnostics().visualMethod, 'imu_roll_semantic_y');
+});
+

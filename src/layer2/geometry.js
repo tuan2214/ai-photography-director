@@ -382,16 +382,20 @@ export class GeometryTracker {
 
     let selected;
     if (imageData && this.sceneConfig) {
+      const pitchDeg = Number.isFinite(imuState?.pitchDeg) ? imuState.pitchDeg : 0;
+      const hasRealImu = imuState?.hasImu === true;
       const scene = analyzeSceneSegmentation(
         imageData,
         this.sceneConfig,
         this.geometryConfig,
-        aspectPx
+        aspectPx,
+        { pitchDeg }
       );
       const isCluttered =
         scene.isUrbanCluttered ||
         scene.urbanClutterScore > this.sceneConfig.maxUrbanVerticalClutter ||
         scene.jaggedRatio > this.sceneConfig.maxJaggedRatio;
+      const maxRollDiff = this.geometryConfig.visualImuMaxRollDiffDeg;
 
       let visualMethod;
       if (isCluttered) {
@@ -407,33 +411,69 @@ export class GeometryTracker {
         scene.confidence >= this.geometryConfig.visualMinConfidence &&
         Math.abs(scene.horizonDeg) <= this.geometryConfig.visualMaxAbsRollDeg
       ) {
-        selected = {
-          horizonDeg: scene.horizonDeg,
-          horizonSource: 'ai_segmentation',
-          horizonConfidence: clamp(scene.confidence, 0, 1),
-          horizonYNorm: Number.isFinite(scene.horizonYNorm)
-            ? clamp(scene.horizonYNorm, 0, 1)
-            : null,
-        };
-        visualMethod = 'semantic_sky';
+        const rollDisagrees =
+          Math.abs(scene.horizonDeg - imuRollDeg) > maxRollDiff &&
+          (hasRealImu || scene.jaggedRatio > 0 || scene.spanRatio < 0.85);
+        if (rollDisagrees) {
+          selected = {
+            horizonDeg: imuRollDeg,
+            horizonSource: 'ai_segmentation',
+            horizonConfidence: clamp(scene.confidence, 0, 1),
+            horizonYNorm: Number.isFinite(scene.medianBoundaryYNorm)
+              ? clamp(scene.medianBoundaryYNorm, 0, 1)
+              : Number.isFinite(scene.horizonYNorm)
+                ? clamp(scene.horizonYNorm, 0, 1)
+                : null,
+          };
+          visualMethod = 'imu_roll_semantic_y';
+        } else {
+          selected = {
+            horizonDeg: scene.horizonDeg,
+            horizonSource: 'ai_segmentation',
+            horizonConfidence: clamp(scene.confidence, 0, 1),
+            horizonYNorm: Number.isFinite(scene.horizonYNorm)
+              ? clamp(scene.horizonYNorm, 0, 1)
+              : null,
+          };
+          visualMethod = 'semantic_sky';
+        }
       } else {
         const visual = estimateVisualHorizon(imageData, this.geometryConfig, aspectPx);
-        selected = selectHorizon({
+        const edgeSelected = selectHorizon({
           visual,
           imuRollDeg,
           geometryConfig: this.geometryConfig,
         });
-        visualMethod =
-          selected.horizonSource === 'ai_segmentation' ? 'edge_fallback' : 'imu_fallback';
+        if (
+          edgeSelected.horizonSource === 'ai_segmentation' &&
+          Math.abs(edgeSelected.horizonDeg - imuRollDeg) > maxRollDiff &&
+          (hasRealImu || scene.jaggedRatio > 0 || visual.spanRatio < 0.85)
+        ) {
+          selected = {
+            horizonDeg: imuRollDeg,
+            horizonSource: 'ai_segmentation',
+            horizonConfidence: edgeSelected.horizonConfidence,
+            horizonYNorm: Number.isFinite(scene.medianBoundaryYNorm)
+              ? clamp(scene.medianBoundaryYNorm, 0, 1)
+              : edgeSelected.horizonYNorm,
+          };
+          visualMethod = 'imu_roll_semantic_y';
+        } else {
+          selected = edgeSelected;
+          visualMethod =
+            selected.horizonSource === 'ai_segmentation' ? 'edge_fallback' : 'imu_fallback';
+        }
       }
 
       this.lastSceneDiagnostics = {
         skyRatio: clamp(scene.skyRatio, 0, 1),
+        skyType: scene.skyType || 'none',
         waterRatio: clamp(scene.waterRatio, 0, 1),
         groundRatio: clamp(scene.groundRatio, 0, 1),
         urbanClutterScore: clamp(scene.urbanClutterScore, 0, 1),
         jaggedRatio: clamp(scene.jaggedRatio, 0, 1),
         foregroundDetailRatio: clamp(scene.foregroundDetailRatio, 0, 1),
+        sunPointNorm: scene.sunPointNorm ? { ...scene.sunPointNorm } : null,
         visualMethod,
       };
     } else {

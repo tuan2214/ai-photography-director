@@ -13,6 +13,7 @@ import {
   inferPostureBase,
   detectClippedJoints,
   detectObjectiveFaceIssues,
+  classifySceneContext,
   SubjectDetector,
 } from '../src/layer2/subjects.js';
 
@@ -681,11 +682,26 @@ test('SubjectDetector skips Face/Pose/FaceMesh in food & landscape modes and pre
   assert.equal(f2.diagnostics.lastStage, 'food_scan');
   assert.equal(scanCalls, 2);
 
-  // Landscape mode: runs ObjectDetector only at landscapePersonScanIntervalMs (1200ms)
+  // Landscape mode (default landscapeSkipObjectDetector: true): skips ObjectDetector for fast cooling
   currentDetections = [
     { boundingBox: { originX: 80, originY: 100, width: 60, height: 150 }, categories: [{ categoryName: 'person', score: 0.9 }] },
   ];
-  const l0 = det.detectWithFaceBox(img, 2000, { mode: 'landscape' });
+  const lFast = det.detectWithFaceBox(img, 2000, { mode: 'landscape' });
+  assert.equal(lFast.diagnostics.lastStage, 'landscape_fast');
+  assert.equal(lFast.subjects.personCount, 0);
+  assert.equal(scanCalls, 2);
+  assert.equal(faceDetCalls, 0);
+  assert.equal(poseCalls, 0);
+  assert.equal(faceMeshCalls, 0);
+
+  // Landscape mode with landscapeSkipObjectDetector: false runs ObjectDetector at landscapePersonScanIntervalMs (1200ms)
+  const scanDet = new SubjectDetector({
+    ...config,
+    subjects: { ...config.subjects, landscapeSkipObjectDetector: false },
+  });
+  scanDet.status = 'ready';
+  scanDet.personDetector = det.personDetector;
+  const l0 = scanDet.detectWithFaceBox(img, 2000, { mode: 'landscape' });
   assert.equal(l0.diagnostics.lastStage, 'landscape_scan');
   assert.equal(l0.subjects.personCount, 1);
   assert.equal(l0.subjects.avgVisibility, 0);
@@ -695,11 +711,11 @@ test('SubjectDetector skips Face/Pose/FaceMesh in food & landscape modes and pre
   assert.equal(poseCalls, 0);
   assert.equal(faceMeshCalls, 0);
 
-  const l1 = det.detectWithFaceBox(img, 2800, { mode: 'landscape' });
+  const l1 = scanDet.detectWithFaceBox(img, 2800, { mode: 'landscape' });
   assert.equal(l1.diagnostics.lastStage, 'cached');
   assert.equal(scanCalls, 3);
 
-  const l2 = det.detectWithFaceBox(img, 3250, { mode: 'landscape' });
+  const l2 = scanDet.detectWithFaceBox(img, 3250, { mode: 'landscape' });
   assert.equal(l2.diagnostics.lastStage, 'landscape_scan');
   assert.equal(scanCalls, 4);
   assert.equal(faceDetCalls, 0);
@@ -829,3 +845,98 @@ test('SubjectDetector returns avgVisibility 0 without face/pose landmarks and fo
   assert.equal(foodNoDish.diagnostics.foodCount, 0);
   assert.equal(foodNoDish.subjects.primaryBoxNorm, null);
 });
+
+test('extractFoodDetections handles tabletopPropCategories, classifySceneContext maps all 7 contexts, and general/portrait expose cached food', () => {
+  const dets = [
+    { boundingBox: { originX: 40, originY: 160, width: 100, height: 100 }, categories: [{ categoryName: 'cup', score: 0.72 }] },
+    { boundingBox: { originX: 160, originY: 120, width: 70, height: 120 }, categories: [{ categoryName: 'vase', score: 0.65 }] },
+  ];
+  const noProps = extractFoodDetections(dets, 320, 320, config.subjects, { includeProps: false });
+  assert.equal(noProps.foodCount, 1);
+  const withProps = extractFoodDetections(dets, 320, 320, config.subjects, { includeProps: true });
+  assert.equal(withProps.foodCount, 2);
+
+  // All 7 sceneContext classifications
+  assert.equal(
+    classifySceneContext({
+      personCount: 1,
+      primaryPersonBoxNorm: { x: 0.25, y: 0.0, w: 0.4, h: 0.3 },
+      faceBoxNorm: null,
+      foodCount: 2,
+      foodBoxNorm: { x: 0.1, y: 0.45, w: 0.7, h: 0.4 },
+      skyRatio: 0,
+      skyType: 'none',
+      minSkyRatio: 0.06,
+      subjectsConfig: config.subjects,
+    }),
+    'food_with_diner_bg'
+  );
+  assert.equal(
+    classifySceneContext({
+      personCount: 1,
+      primaryPersonBoxNorm: { x: 0.2, y: 0.1, w: 0.4, h: 0.7 },
+      faceBoxNorm: { x: 0.35, y: 0.12, w: 0.1, h: 0.12 },
+      foodCount: 1,
+      foodBoxNorm: { x: 0.25, y: 0.6, w: 0.3, h: 0.2 },
+      skyRatio: 0,
+      skyType: 'none',
+      minSkyRatio: 0.06,
+      subjectsConfig: config.subjects,
+    }),
+    'person_with_food'
+  );
+  assert.equal(
+    classifySceneContext({
+      personCount: 0,
+      foodCount: 1,
+      foodBoxNorm: { x: 0.2, y: 0.3, w: 0.5, h: 0.4 },
+      skyRatio: 0,
+      skyType: 'none',
+      minSkyRatio: 0.06,
+      subjectsConfig: config.subjects,
+    }),
+    'food_only'
+  );
+  assert.equal(
+    classifySceneContext({ personCount: 2, foodCount: 0, skyRatio: 0, skyType: 'none', minSkyRatio: 0.06, subjectsConfig: config.subjects }),
+    'person_group'
+  );
+  assert.equal(
+    classifySceneContext({ personCount: 1, foodCount: 0, skyRatio: 0, skyType: 'none', minSkyRatio: 0.06, subjectsConfig: config.subjects }),
+    'person_solo'
+  );
+  assert.equal(
+    classifySceneContext({ personCount: 0, foodCount: 0, skyRatio: 0.4, skyType: 'sunset', minSkyRatio: 0.06, subjectsConfig: config.subjects }),
+    'landscape_outdoor'
+  );
+  assert.equal(
+    classifySceneContext({ personCount: 0, foodCount: 0, skyRatio: 0, skyType: 'none', minSkyRatio: 0.06, subjectsConfig: config.subjects }),
+    'general'
+  );
+
+  // Zero-extra-ms cached food extraction in general/portrait mode
+  const det = new SubjectDetector(config);
+  det.status = 'ready';
+  let scanCalls = 0;
+  det.personDetector = {
+    detect() {
+      scanCalls += 1;
+      return {
+        detections: [
+          { boundingBox: { originX: 90, originY: 10, width: 100, height: 100 }, categories: [{ categoryName: 'person', score: 0.8 }] },
+          { boundingBox: { originX: 30, originY: 140, width: 180, height: 150 }, categories: [{ categoryName: 'bowl', score: 0.85 }] },
+          { boundingBox: { originX: 220, originY: 150, width: 60, height: 80 }, categories: [{ categoryName: 'bottle', score: 0.7 }] },
+        ],
+      };
+    },
+  };
+  det.faceDetector = { detect: () => ({ detections: [] }) };
+  const res = det.detectWithFaceBox({ width: 320, height: 320 }, 1000, { mode: 'general' });
+  assert.equal(scanCalls, 1);
+  assert.equal(res.subjects.personCount, 1);
+  assert.equal(res.diagnostics.foodCount, 2);
+  assert.equal(res.diagnostics.foodSource, 'detector');
+  assert.ok(res.diagnostics.foodBoxNorm !== null);
+  assert.ok(res.diagnostics.foodBoxes.length >= 1);
+});
+

@@ -1,18 +1,42 @@
 /**
  * Layer 2 — Pure-JS Semantic Scene Segmentation (zero DOM, zero OpenCV, zero WASM).
  *
- * Classifies pixels into contiguous top-down sky, calm middle/lower water, and
- * ground/other using RGB->HSV + BT.601 luma thresholds from `config.sceneSegmentation`.
- * Computes urban vertical clutter, foreground bottom-third detail density, skyline
- * jaggedness, and a deterministic RANSAC-lite + OLS sky-ground/water horizon fit.
+ * Classifies pixels into contiguous top-down day/sunset/night sky (pitch-gated),
+ * calm cool water or reflected outdoor ocean, and ground/other using RGB->HSV +
+ * BT.601 luma thresholds strictly from `config.sceneSegmentation`.
+ * Also extracts sun disc location (`sunPointNorm`), urban vertical clutter,
+ * skyline jaggedness, foreground bottom-third detail density, median boundary Y,
+ * and a deterministic RANSAC-lite + OLS sky-ground/water horizon fit.
  *
- * Designed to process a 160x90 RGBA frame in well under 2 ms in Node and browsers.
+ * Designed to process a 160x90 RGBA frame under 2 ms in Node and browsers.
  */
 
 const BT601_R = 0.299;
 const BT601_G = 0.587;
 const BT601_B = 0.114;
 const RAD_TO_DEG = 180 / Math.PI;
+
+let scratchCap = 0;
+let bufLuma = new Float32Array(0);
+let bufHue = new Float32Array(0);
+let bufSat = new Float32Array(0);
+let bufSkyCand = new Uint8Array(0);
+let bufSkyMask = new Uint8Array(0);
+let bufQueue = new Int32Array(0);
+
+function ensureScratch(total) {
+  if (total > scratchCap) {
+    scratchCap = total;
+    bufLuma = new Float32Array(total);
+    bufHue = new Float32Array(total);
+    bufSat = new Float32Array(total);
+    bufSkyCand = new Uint8Array(total);
+    bufSkyMask = new Uint8Array(total);
+    bufQueue = new Int32Array(total);
+  }
+  bufSkyCand.fill(0, 0, total);
+  bufSkyMask.fill(0, 0, total);
+}
 
 /**
  * Clamp value to [min, max].
@@ -25,20 +49,6 @@ function clamp(value, min, max) {
   if (value < min) return min;
   if (value > max) return max;
   return value;
-}
-
-/**
- * Check whether hue in [0, 360) lies within [minDeg, maxDeg], handling wraparound.
- * @param {number} hue
- * @param {number} minDeg
- * @param {number} maxDeg
- * @returns {boolean}
- */
-function hueInRange(hue, minDeg, maxDeg) {
-  if (minDeg <= maxDeg) {
-    return hue >= minDeg && hue <= maxDeg;
-  }
-  return hue >= minDeg || hue <= maxDeg;
 }
 
 /**
@@ -75,28 +85,16 @@ function fitLineOLS(points) {
 
 /**
  * Empty segmentation response for invalid/too-small buffers.
- * @returns {{
- *   horizonDeg: number,
- *   horizonYNorm: number | null,
- *   confidence: number,
- *   spanRatio: number,
- *   skyRatio: number,
- *   waterRatio: number,
- *   groundRatio: number,
- *   urbanClutterScore: number,
- *   jaggedRatio: number,
- *   foregroundDetailRatio: number,
- *   hasForegroundDetail: boolean,
- *   isUrbanCluttered: boolean
- * }}
  */
 function emptySegmentation() {
   return {
     horizonDeg: 0,
     horizonYNorm: null,
+    medianBoundaryYNorm: null,
     confidence: 0,
     spanRatio: 0,
     skyRatio: 0,
+    skyType: 'none',
     waterRatio: 0,
     groundRatio: 0,
     urbanClutterScore: 0,
@@ -104,23 +102,478 @@ function emptySegmentation() {
     foregroundDetailRatio: 0,
     hasForegroundDetail: false,
     isUrbanCluttered: false,
+    sunPointNorm: null,
   };
 }
 
 /**
- * Segment an RGBA frame into sky / water / ground, compute clutter & foreground detail
- * densities, and fit a deterministic semantic sky-boundary horizon line.
+ * Pass 1: Extract BT.601 luma, HSV hue/sat, band means, urban clutter & foreground detail.
+ */
+function extractPixelsAndStats(
+  data,
+  width,
+  height,
+  luma,
+  hueArr,
+  satArr,
+  yThird1,
+  yThird2,
+  urbanVertGradMin,
+  foregroundEdgeGradMin
+) {
+  let topSum = 0;
+  let topN = 0;
+  let botSum = 0;
+  let botN = 0;
+  let urbanEdgeCount = 0;
+  let urbanSampleCount = 0;
+  let fgDetailCount = 0;
+  let fgSampleCount = 0;
+
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    const isTopBand = y < yThird1;
+    const isBotBand = y >= yThird2;
+    const isUpperMid = y < yThird2;
+
+    for (let x = 0; x < width; x += 1) {
+      const i = row + x;
+      const p = i * 4;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+
+      const yLuma = BT601_R * r + BT601_G * g + BT601_B * b;
+      luma[i] = yLuma;
+
+      if (isTopBand) {
+        topSum += yLuma;
+        topN += 1;
+      } else if (isBotBand) {
+        botSum += yLuma;
+        botN += 1;
+      }
+
+      const maxC = r >= g ? (r >= b ? r : b) : g >= b ? g : b;
+      const minC = r <= g ? (r <= b ? r : b) : g <= b ? g : b;
+      const delta = maxC - minC;
+      satArr[i] = maxC > 0 ? delta / maxC : 0;
+
+      let h = 0;
+      if (delta > 0) {
+        const invDelta = 60 / delta;
+        if (maxC === r) {
+          h = (g - b) * invDelta;
+          if (h < 0) h += 360;
+        } else if (maxC === g) {
+          h = (b - r) * invDelta + 120;
+        } else {
+          h = (r - g) * invDelta + 240;
+        }
+      }
+      hueArr[i] = h;
+
+      if (x > 0) {
+        if (isUpperMid) {
+          const dx = Math.abs(yLuma - luma[i - 1]);
+          urbanSampleCount += 1;
+          if (dx >= urbanVertGradMin) urbanEdgeCount += 1;
+        } else if (isBotBand && y > 0) {
+          const dx = Math.abs(yLuma - luma[i - 1]);
+          const dy = Math.abs(yLuma - luma[i - width]);
+          fgSampleCount += 1;
+          if (dx >= foregroundEdgeGradMin || dy >= foregroundEdgeGradMin) fgDetailCount += 1;
+        }
+      }
+    }
+  }
+
+  return {
+    topMean: topN > 0 ? topSum / topN : 0,
+    botMean: botN > 0 ? botSum / botN : 0,
+    urbanClutterScore: urbanSampleCount > 0 ? clamp(urbanEdgeCount / urbanSampleCount, 0, 1) : 0,
+    foregroundDetailRatio: fgSampleCount > 0 ? clamp(fgDetailCount / fgSampleCount, 0, 1) : 0,
+  };
+}
+
+/**
+ * Pass 2a: Classify day/sunset/night sky candidate pixels, computing gradients on demand.
+ */
+function markSkyCandidates(
+  width,
+  height,
+  luma,
+  hueArr,
+  satArr,
+  skyCand,
+  topBrighter,
+  isNightLighting,
+  sc
+) {
+  const {
+    skyMinHueDeg,
+    skyMaxHueDeg,
+    skyMaxSatBright,
+    skyMinLumaBright,
+    skyMinLumaBlue,
+    skyMinSatBlue,
+    sunsetWarmMinHueDeg,
+    sunsetWarmMaxHueDeg,
+    sunsetMagentaMinHueDeg,
+    sunsetMagentaMaxHueDeg,
+    sunsetMinSat,
+    sunsetMinLuma,
+    sunsetMaxLocalGrad,
+    twilightCloudMaxSat,
+    twilightCloudMinLuma,
+    twilightCloudMaxLocalGrad,
+    nightSkyMaxLuma,
+    nightSkyMaxSat,
+    nightSkyMaxLocalGrad,
+  } = sc;
+  const sunsetWrap = sunsetWarmMinHueDeg > sunsetWarmMaxHueDeg;
+  const magentaWrap = sunsetMagentaMinHueDeg > sunsetMagentaMaxHueDeg;
+  const nightHueWrap = skyMinHueDeg > sunsetMagentaMaxHueDeg;
+
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const i = row + x;
+      const yl = luma[i];
+      const h = hueArr[i];
+      const s = satArr[i];
+
+      if (
+        (h >= skyMinHueDeg && h <= skyMaxHueDeg && s >= skyMinSatBlue && yl >= skyMinLumaBlue) ||
+        (topBrighter && s <= skyMaxSatBright && yl >= skyMinLumaBright)
+      ) {
+        skyCand[i] = 1;
+        continue;
+      }
+
+      if (topBrighter) {
+        const inWarm = sunsetWrap
+          ? h >= sunsetWarmMinHueDeg || h <= sunsetWarmMaxHueDeg
+          : h >= sunsetWarmMinHueDeg && h <= sunsetWarmMaxHueDeg;
+        const inMag = magentaWrap
+          ? h >= sunsetMagentaMinHueDeg || h <= sunsetMagentaMaxHueDeg
+          : h >= sunsetMagentaMinHueDeg && h <= sunsetMagentaMaxHueDeg;
+        const warmOk = (inWarm || inMag) && s >= sunsetMinSat && yl >= sunsetMinLuma;
+        const cloudOk = s <= twilightCloudMaxSat && yl >= twilightCloudMinLuma;
+        if (warmOk || cloudOk) {
+          const dx = x > 0 ? Math.abs(yl - luma[i - 1]) : 0;
+          const dy = y > 0 ? Math.abs(yl - luma[i - width]) : 0;
+          const lg = 0.5 * (dx + dy);
+          if ((warmOk && lg <= sunsetMaxLocalGrad) || (cloudOk && lg <= twilightCloudMaxLocalGrad)) {
+            skyCand[i] = 2;
+            continue;
+          }
+        }
+      }
+
+      if (isNightLighting && yl <= nightSkyMaxLuma) {
+        const inNightHue = nightHueWrap
+          ? h >= skyMinHueDeg || h <= sunsetMagentaMaxHueDeg
+          : h >= skyMinHueDeg && h <= sunsetMagentaMaxHueDeg;
+        if (s <= nightSkyMaxSat || inNightHue) {
+          const dx = x > 0 ? Math.abs(yl - luma[i - 1]) : 0;
+          const dy = y > 0 ? Math.abs(yl - luma[i - width]) : 0;
+          if (0.5 * (dx + dy) <= nightSkyMaxLocalGrad) {
+            skyCand[i] = 3;
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Pass 2b: Contiguous top-down BFS from `skySeedRows` into `skyMask`.
+ */
+function expandSkyBfs(width, height, luma, skyCand, skyMask, queue, sc) {
+  const {
+    skySeedRows,
+    skySeedMaxGrad,
+    skyStepLumaDropMax,
+    skyStepLumaFloor,
+    nightSkyStepDiffMax,
+    skyBarrierTopRatio,
+    nightSkyMaxYRatio,
+  } = sc;
+
+  let qHead = 0;
+  let qTail = 0;
+  const seedLimit = Math.min(skySeedRows, height);
+  for (let y = 0; y < seedLimit; y += 1) {
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const idx = row + x;
+      const cType = skyCand[idx];
+      if (cType > 0 && skyMask[idx] === 0) {
+        let seedOk = y === 0 || skyMask[idx - width] > 0;
+        if (!seedOk) {
+          const yl = luma[idx];
+          const dx = x > 0 ? Math.abs(yl - luma[idx - 1]) : 0;
+          const dy = Math.abs(yl - luma[idx - width]);
+          seedOk = 0.5 * (dx + dy) <= skySeedMaxGrad;
+        }
+        if (seedOk) {
+          skyMask[idx] = cType;
+          queue[qTail] = idx;
+          qTail += 1;
+        }
+      }
+    }
+  }
+
+  const skyBarrierY = Math.floor(height * skyBarrierTopRatio);
+  const nightMaxY = Math.floor(height * nightSkyMaxYRatio);
+
+  while (qHead < qTail) {
+    const idx = queue[qHead];
+    qHead += 1;
+    const myType = skyMask[idx];
+    const myIsNight = myType === 3;
+    const myLuma = luma[idx];
+    const y = (idx / width) | 0;
+    const x = idx - y * width;
+    const belowBarrier = y >= skyBarrierY;
+
+    // Left
+    if (x > 0) {
+      const ni = idx - 1;
+      const nt = skyCand[ni];
+      if (nt > 0 && skyMask[ni] === 0 && (nt === 3) === myIsNight && (!myIsNight || y <= nightMaxY)) {
+        const nl = luma[ni];
+        const ok =
+          !belowBarrier ||
+          (myIsNight
+            ? Math.abs(myLuma - nl) <= nightSkyStepDiffMax
+            : !(myLuma - nl > skyStepLumaDropMax && nl < skyStepLumaFloor));
+        if (ok) {
+          skyMask[ni] = nt;
+          queue[qTail] = ni;
+          qTail += 1;
+        }
+      }
+    }
+    // Right
+    if (x + 1 < width) {
+      const ni = idx + 1;
+      const nt = skyCand[ni];
+      if (nt > 0 && skyMask[ni] === 0 && (nt === 3) === myIsNight && (!myIsNight || y <= nightMaxY)) {
+        const nl = luma[ni];
+        const ok =
+          !belowBarrier ||
+          (myIsNight
+            ? Math.abs(myLuma - nl) <= nightSkyStepDiffMax
+            : !(myLuma - nl > skyStepLumaDropMax && nl < skyStepLumaFloor));
+        if (ok) {
+          skyMask[ni] = nt;
+          queue[qTail] = ni;
+          qTail += 1;
+        }
+      }
+    }
+    // Down
+    if (y + 1 < height) {
+      const ny = y + 1;
+      if (!myIsNight || ny <= nightMaxY) {
+        const ni = idx + width;
+        const nt = skyCand[ni];
+        if (nt > 0 && skyMask[ni] === 0 && (nt === 3) === myIsNight) {
+          const nl = luma[ni];
+          const ok =
+            ny < skyBarrierY ||
+            (myIsNight
+              ? Math.abs(myLuma - nl) <= nightSkyStepDiffMax
+              : !(myLuma - nl > skyStepLumaDropMax && nl < skyStepLumaFloor));
+          if (ok) {
+            skyMask[ni] = nt;
+            queue[qTail] = ni;
+            qTail += 1;
+          }
+        }
+      }
+    }
+    // Up
+    if (y > 0) {
+      const ny = y - 1;
+      const ni = idx - width;
+      const nt = skyCand[ni];
+      if (nt > 0 && skyMask[ni] === 0 && (nt === 3) === myIsNight) {
+        const nl = luma[ni];
+        const ok =
+          ny < skyBarrierY ||
+          (myIsNight
+            ? Math.abs(myLuma - nl) <= nightSkyStepDiffMax
+            : !(myLuma - nl > skyStepLumaDropMax && nl < skyStepLumaFloor));
+        if (ok) {
+          skyMask[ni] = nt;
+          queue[qTail] = ni;
+          qTail += 1;
+        }
+      }
+    }
+  }
+
+  let dayCount = 0;
+  let sunsetCount = 0;
+  let nightCount = 0;
+  const total = width * height;
+  for (let i = 0; i < total; i += 1) {
+    const m = skyMask[i];
+    if (m === 1) dayCount += 1;
+    else if (m === 2) sunsetCount += 1;
+    else if (m === 3) nightCount += 1;
+  }
+  return { dayCount, sunsetCount, nightCount };
+}
+
+/**
+ * Pass 3: Count strict cool water (ocean/lake/pool) or outdoor reflected ocean pixels.
+ */
+function countWaterPixels(
+  width,
+  height,
+  yThird1,
+  luma,
+  hueArr,
+  satArr,
+  skyMask,
+  skyRatio,
+  skyType,
+  sc
+) {
+  const {
+    waterMinHueDeg,
+    waterMaxHueDeg,
+    waterMinSat,
+    waterMaxHorizGrad,
+    waterMaxVertGrad,
+    waterMinLuma,
+    reflectedWaterMinSkyRatio,
+    reflectedWaterMinYRatio,
+    reflectedWaterMinLuma,
+    reflectedWaterMaxHorizGrad,
+    reflectedWaterMaxVertGrad,
+    reflectedWaterWarmMinHueDeg,
+    reflectedWaterWarmMaxHueDeg,
+    reflectedWaterWarmMinSat,
+    reflectedWaterDayMaxSat,
+    reflectedWaterDayMinLuma,
+  } = sc;
+
+  const allowReflectedOcean = skyRatio >= reflectedWaterMinSkyRatio && skyType !== 'night';
+  const reflectedMinY = Math.floor(height * reflectedWaterMinYRatio);
+  const waterWrap = waterMinHueDeg > waterMaxHueDeg;
+  const refWarmWrap = reflectedWaterWarmMinHueDeg > reflectedWaterWarmMaxHueDeg;
+  const isSunset = skyType === 'sunset';
+  let waterCount = 0;
+
+  for (let y = yThird1; y < height; y += 1) {
+    const row = y * width;
+    const inReflectedBand = allowReflectedOcean && y >= reflectedMinY;
+    for (let x = 0; x < width; x += 1) {
+      const i = row + x;
+      if (skyMask[i] > 0) continue;
+
+      const yl = luma[i];
+      if (yl < waterMinLuma && (!inReflectedBand || yl < reflectedWaterMinLuma)) continue;
+
+      const h = hueArr[i];
+      const s = satArr[i];
+
+      if (yl >= waterMinLuma && s >= waterMinSat) {
+        const inWaterHue = waterWrap
+          ? h >= waterMinHueDeg || h <= waterMaxHueDeg
+          : h >= waterMinHueDeg && h <= waterMaxHueDeg;
+        if (inWaterHue) {
+          const hg = x > 0 ? Math.abs(yl - luma[i - 1]) : 0;
+          if (hg <= waterMaxHorizGrad) {
+            const vg = y > 0 ? Math.abs(yl - luma[i - width]) : 0;
+            if (vg <= waterMaxVertGrad) {
+              waterCount += 1;
+              continue;
+            }
+          }
+        }
+      }
+
+      if (inReflectedBand && yl >= reflectedWaterMinLuma) {
+        const matchesSkyTone = isSunset
+          ? (refWarmWrap
+              ? h >= reflectedWaterWarmMinHueDeg || h <= reflectedWaterWarmMaxHueDeg
+              : h >= reflectedWaterWarmMinHueDeg && h <= reflectedWaterWarmMaxHueDeg) &&
+            s >= reflectedWaterWarmMinSat
+          : s <= reflectedWaterDayMaxSat && yl >= reflectedWaterDayMinLuma;
+        if (matchesSkyTone) {
+          const hg = x > 0 ? Math.abs(yl - luma[i - 1]) : 0;
+          if (hg <= reflectedWaterMaxHorizGrad) {
+            const vg = y > 0 ? Math.abs(yl - luma[i - width]) : 0;
+            if (vg <= reflectedWaterMaxVertGrad) {
+              waterCount += 1;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return waterCount;
+}
+
+/**
+ * Pass 3b: Detect compact bright sun disc inside the upper/interior frame on day/sunset scenes.
+ */
+function detectSunDisc(width, height, luma, sc) {
+  const sx0 = Math.floor(width * sc.sunBorderMarginX);
+  const sx1 = Math.ceil(width * (1 - sc.sunBorderMarginX));
+  const sy0 = Math.floor(height * sc.sunBorderMarginTop);
+  const sy1 = Math.ceil(height * sc.sunMaxYRatio);
+  const roiArea = Math.max(1, (sx1 - sx0) * (sy1 - sy0));
+  const sunPeakMinLuma = sc.sunPeakMinLuma;
+
+  let sunX = 0;
+  let sunY = 0;
+  let sunPx = 0;
+  for (let y = sy0; y < sy1; y += 1) {
+    const row = y * width;
+    for (let x = sx0; x < sx1; x += 1) {
+      if (luma[row + x] >= sunPeakMinLuma) {
+        sunX += x;
+        sunY += y;
+        sunPx += 1;
+      }
+    }
+  }
+  if (sunPx >= sc.sunMinPixels && sunPx / roiArea <= sc.sunMaxAreaRatio) {
+    return {
+      x: clamp((sunX / sunPx + 0.5) / width, 0, 1),
+      y: clamp((sunY / sunPx + 0.5) / height, 0, 1),
+      radiusNorm: clamp(Math.sqrt(sunPx / Math.PI) / Math.min(width, height), 0.01, 0.25),
+    };
+  }
+  return null;
+}
+
+/**
+ * Segment an RGBA frame into day/sunset/night sky, cool/reflected water, and ground;
+ * detect optional sun disc; compute clutter & foreground detail densities; and fit
+ * a deterministic semantic sky-boundary horizon line.
  *
  * @param {{ width: number, height: number, data: ArrayLike<number> } | null} imageData
  * @param {Record<string, number>} sceneConfig
  * @param {Record<string, any>} geometryConfig
  * @param {number} [aspectPxOverride] - Physical crop height / width ratio when buffer is stretched.
+ * @param {{ pitchDeg?: number }} [options={}]
  */
 export function analyzeSceneSegmentation(
   imageData,
   sceneConfig,
   geometryConfig,
-  aspectPxOverride
+  aspectPxOverride,
+  options = {}
 ) {
   if (!sceneConfig || typeof sceneConfig !== 'object') {
     throw new TypeError('sceneConfig is required');
@@ -147,205 +600,83 @@ export function analyzeSceneSegmentation(
     return emptySegmentation();
   }
 
-  const {
-    skyMinHueDeg,
-    skyMaxHueDeg,
-    skyMaxSatBright,
-    skyMinLumaBright,
-    skyMinLumaBlue,
-    skyMinSatBlue,
-    waterMinHueDeg,
-    waterMaxHueDeg,
-    waterMaxVertGrad,
-    waterMinLuma,
-    maxUrbanVerticalClutter,
-    urbanVertGradMin,
-    foregroundEdgeGradMin,
-    foregroundDetailMinRatio,
-    boundaryInlierTolY,
-    boundaryJumpMaxY,
-    maxJaggedRatio,
-    skyBarrierTopRatio,
-  } = sceneConfig;
+  const pitchDeg = Number.isFinite(options?.pitchDeg) ? options.pitchDeg : 0;
+  const skyAllowedByPitch = pitchDeg < sceneConfig.skyMaxCameraPitchDeg;
 
-  const luma = new Float32Array(total);
-  const skyCand = new Uint8Array(total);
-  const skyMask = new Uint8Array(total);
-  const waterColorCand = new Uint8Array(total);
+  ensureScratch(total);
+  const luma = bufLuma;
+  const hueArr = bufHue;
+  const satArr = bufSat;
+  const skyCand = bufSkyCand;
+  const skyMask = bufSkyMask;
 
-  // Pass 1: RGB -> HSV + BT.601 luma and per-pixel color candidates
-  for (let i = 0; i < total; i += 1) {
-    const p = i * 4;
-    const r = data[p];
-    const g = data[p + 1];
-    const b = data[p + 2];
-
-    const yLuma = BT601_R * r + BT601_G * g + BT601_B * b;
-    luma[i] = yLuma;
-
-    const maxC = r >= g ? (r >= b ? r : b) : g >= b ? g : b;
-    const minC = r <= g ? (r <= b ? r : b) : g <= b ? g : b;
-    const delta = maxC - minC;
-    const sat = maxC > 0 ? delta / maxC : 0;
-
-    let hue = 0;
-    if (delta > 0) {
-      if (maxC === r) {
-        hue = 60 * (((g - b) / delta) % 6);
-      } else if (maxC === g) {
-        hue = 60 * ((b - r) / delta + 2);
-      } else {
-        hue = 60 * ((r - g) / delta + 4);
-      }
-      if (hue < 0) hue += 360;
-    }
-
-    const isBlueSky =
-      hueInRange(hue, skyMinHueDeg, skyMaxHueDeg) &&
-      sat >= skyMinSatBlue &&
-      yLuma >= skyMinLumaBlue;
-    const isBrightSky = sat <= skyMaxSatBright && yLuma >= skyMinLumaBright;
-    if (isBlueSky || isBrightSky) {
-      skyCand[i] = 1;
-    }
-
-    if (
-      yLuma >= waterMinLuma &&
-      (hueInRange(hue, waterMinHueDeg, waterMaxHueDeg) || sat <= skyMaxSatBright)
-    ) {
-      waterColorCand[i] = 1;
-    }
-  }
-
-  // Pass 2: Connected top-down BFS from row y = 0 so bright clothing/tables in
-  // the lower frame are not falsely classified as sky unless contiguous with top sky.
-  const queue = new Int32Array(total);
-  let qHead = 0;
-  let qTail = 0;
-  for (let x = 0; x < width; x += 1) {
-    if (skyCand[x] === 1) {
-      skyMask[x] = 1;
-      queue[qTail] = x;
-      qTail += 1;
-    }
-  }
-
-  const skyBarrierY = Math.floor(height * skyBarrierTopRatio);
-  const canStepSky = (fromIdx, toIdx, toY) => {
-    if (skyCand[toIdx] !== 1 || skyMask[toIdx] !== 0) return false;
-    if (toY >= skyBarrierY) {
-      const drop = luma[fromIdx] - luma[toIdx];
-      if (drop > waterMaxVertGrad && luma[toIdx] < skyMinLumaBright) {
-        return false;
-      }
-    }
-    return true;
-  };
-
-  while (qHead < qTail) {
-    const idx = queue[qHead];
-    qHead += 1;
-    const x = idx % width;
-    const y = (idx - x) / width;
-
-    if (x > 0) {
-      const left = idx - 1;
-      if (canStepSky(idx, left, y)) {
-        skyMask[left] = 1;
-        queue[qTail] = left;
-        qTail += 1;
-      }
-    }
-    if (x + 1 < width) {
-      const right = idx + 1;
-      if (canStepSky(idx, right, y)) {
-        skyMask[right] = 1;
-        queue[qTail] = right;
-        qTail += 1;
-      }
-    }
-    if (y + 1 < height) {
-      const down = idx + width;
-      if (canStepSky(idx, down, y + 1)) {
-        skyMask[down] = 1;
-        queue[qTail] = down;
-        qTail += 1;
-      }
-    }
-    if (y > 0) {
-      const up = idx - width;
-      if (canStepSky(idx, up, y - 1)) {
-        skyMask[up] = 1;
-        queue[qTail] = up;
-        qTail += 1;
-      }
-    }
-  }
-
-  // Pass 3: Ratios (sky, calm water in middle/lower frame, ground), urban vertical
-  // edge density (upper/mid frame), and bottom-third foreground detail density.
   const yThird1 = Math.floor(height / 3);
   const yThird2 = Math.floor((height * 2) / 3);
 
-  let skyCount = 0;
-  let waterCount = 0;
-  let urbanEdgeCount = 0;
-  let urbanSampleCount = 0;
-  let fgDetailCount = 0;
-  let fgSampleCount = 0;
+  const stats = extractPixelsAndStats(
+    data,
+    width,
+    height,
+    luma,
+    hueArr,
+    satArr,
+    yThird1,
+    yThird2,
+    sceneConfig.urbanVertGradMin,
+    sceneConfig.foregroundEdgeGradMin
+  );
 
-  for (let y = 0; y < height; y += 1) {
-    const row = y * width;
-    const isUpperMid = y < yThird2;
-    const isWaterZone = y >= yThird1;
-    const isBottomThird = y >= yThird2;
-    const yPrev = y > 0 ? y - 1 : 0;
-    const yNext = y + 1 < height ? y + 1 : height - 1;
-    const vertSpan = yNext - yPrev;
+  const topBrighter = stats.topMean >= stats.botMean + sceneConfig.skyMinTopBotLumaDiff;
+  const isNightLighting =
+    stats.topMean <= sceneConfig.nightSkyMaxTopLuma &&
+    stats.botMean <= sceneConfig.nightSkyMaxBotLuma;
 
-    for (let x = 0; x < width; x += 1) {
-      const idx = row + x;
-      const isSky = skyMask[idx] === 1;
+  let dayCount = 0;
+  let sunsetCount = 0;
+  let nightCount = 0;
 
-      if (isSky) {
-        skyCount += 1;
-      } else if (isWaterZone && waterColorCand[idx] === 1) {
-        const vertGrad =
-          vertSpan > 0
-            ? Math.abs(luma[yNext * width + x] - luma[yPrev * width + x]) / vertSpan
-            : 0;
-        if (vertGrad <= waterMaxVertGrad) {
-          waterCount += 1;
-        }
-      }
-
-      if (x > 0) {
-        const dx = Math.abs(luma[idx] - luma[idx - 1]);
-        if (isUpperMid) {
-          urbanSampleCount += 1;
-          if (dx >= urbanVertGradMin) {
-            urbanEdgeCount += 1;
-          }
-        }
-        if (isBottomThird && y > 0) {
-          const dy = Math.abs(luma[idx] - luma[idx - width]);
-          fgSampleCount += 1;
-          if (dx >= foregroundEdgeGradMin || dy >= foregroundEdgeGradMin) {
-            fgDetailCount += 1;
-          }
-        }
-      }
-    }
+  if (skyAllowedByPitch) {
+    markSkyCandidates(width, height, luma, hueArr, satArr, skyCand, topBrighter, isNightLighting, sceneConfig);
+    const counts = expandSkyBfs(width, height, luma, skyCand, skyMask, bufQueue, sceneConfig);
+    dayCount = counts.dayCount;
+    sunsetCount = counts.sunsetCount;
+    nightCount = counts.nightCount;
   }
 
+  const skyCount = dayCount + sunsetCount + nightCount;
   const skyRatio = clamp(skyCount / total, 0, 1);
+  const skyType =
+    skyRatio < sceneConfig.minSkyTypeRatio
+      ? 'none'
+      : nightCount >= dayCount + sunsetCount
+        ? 'night'
+        : sunsetCount > dayCount
+          ? 'sunset'
+          : 'day';
+
+  const waterCount = countWaterPixels(
+    width,
+    height,
+    yThird1,
+    luma,
+    hueArr,
+    satArr,
+    skyMask,
+    skyRatio,
+    skyType,
+    sceneConfig
+  );
+
   const waterRatio = clamp(waterCount / total, 0, 1);
   const groundRatio = clamp(Math.max(0, total - skyCount - waterCount) / total, 0, 1);
-  const urbanClutterScore = urbanSampleCount > 0 ? clamp(urbanEdgeCount / urbanSampleCount, 0, 1) : 0;
-  const foregroundDetailRatio = fgSampleCount > 0 ? clamp(fgDetailCount / fgSampleCount, 0, 1) : 0;
-  const hasForegroundDetail = foregroundDetailRatio >= foregroundDetailMinRatio;
+  const urbanClutterScore = stats.urbanClutterScore;
+  const foregroundDetailRatio = stats.foregroundDetailRatio;
+  const hasForegroundDetail = foregroundDetailRatio >= sceneConfig.foregroundDetailMinRatio;
 
-  // Pass 4: Extract per-strip sky-to-ground/water boundary Y values and jaggedness
+  const sunPointNorm =
+    skyType === 'sunset' || skyType === 'day' ? detectSunDisc(width, height, luma, sceneConfig) : null;
+
+  // Pass 4: Extract per-strip sky-to-ground/water boundary Y values, median level Y, and jaggedness
   const numCols = Math.min(
     geometryConfig.numColsMax,
     Math.max(geometryConfig.numColsMin, Math.floor(width / geometryConfig.numColsDiv))
@@ -354,6 +685,7 @@ export function analyzeSceneSegmentation(
 
   /** @type {Array<{ xNorm: number, yNorm: number }>} */
   const boundaryCandidates = [];
+  const validBoundaryYs = [];
   const stripBottomY = new Float32Array(numCols);
   const stripHasSky = new Uint8Array(numCols);
 
@@ -364,7 +696,7 @@ export function analyzeSceneSegmentation(
 
     let lastSkyY = -1;
     for (let y = 0; y < height; y += 1) {
-      if (skyMask[y * width + xc] === 1) {
+      if (skyMask[y * width + xc] > 0) {
         lastSkyY = y;
       } else if (lastSkyY >= 0) {
         break;
@@ -380,6 +712,7 @@ export function analyzeSceneSegmentation(
           xNorm: (xc + 0.5) / width,
           yNorm,
         });
+        validBoundaryYs.push(yNorm);
       }
     } else {
       stripHasSky[c] = 0;
@@ -387,27 +720,38 @@ export function analyzeSceneSegmentation(
     }
   }
 
+  let medianBoundaryYNorm = null;
+  if (validBoundaryYs.length > 0) {
+    validBoundaryYs.sort((a, b) => a - b);
+    const mid = validBoundaryYs.length >> 1;
+    medianBoundaryYNorm =
+      validBoundaryYs.length % 2 === 1
+        ? validBoundaryYs[mid]
+        : 0.5 * (validBoundaryYs[mid - 1] + validBoundaryYs[mid]);
+  }
+
   let jumpCount = 0;
   let pairCount = 0;
   for (let c = 1; c < numCols; c += 1) {
-    // Compare adjacent strips whenever at least one sees sky (captures towers blocking row 0)
     if (stripHasSky[c] === 1 || stripHasSky[c - 1] === 1) {
       pairCount += 1;
-      if (Math.abs(stripBottomY[c] - stripBottomY[c - 1]) > boundaryJumpMaxY) {
+      if (Math.abs(stripBottomY[c] - stripBottomY[c - 1]) > sceneConfig.boundaryJumpMaxY) {
         jumpCount += 1;
       }
     }
   }
   const jaggedRatio = pairCount > 0 ? clamp(jumpCount / pairCount, 0, 1) : 0;
   const isUrbanCluttered =
-    urbanClutterScore > maxUrbanVerticalClutter || jaggedRatio > maxJaggedRatio;
+    urbanClutterScore > sceneConfig.maxUrbanVerticalClutter || jaggedRatio > sceneConfig.maxJaggedRatio;
 
   const baseResult = {
     horizonDeg: 0,
     horizonYNorm: null,
+    medianBoundaryYNorm,
     confidence: 0,
     spanRatio: 0,
     skyRatio,
+    skyType,
     waterRatio,
     groundRatio,
     urbanClutterScore,
@@ -415,6 +759,7 @@ export function analyzeSceneSegmentation(
     foregroundDetailRatio,
     hasForegroundDetail,
     isUrbanCluttered,
+    sunPointNorm,
   };
 
   if (boundaryCandidates.length < 2) {
@@ -426,7 +771,7 @@ export function analyzeSceneSegmentation(
     typeof aspectPxOverride === 'number' && Number.isFinite(aspectPxOverride) && aspectPxOverride > 0
       ? aspectPxOverride
       : height / width;
-  const tolY = Math.max(boundaryInlierTolY, 1e-4);
+  const tolY = Math.max(sceneConfig.boundaryInlierTolY, 1e-4);
 
   let bestInliers = [];
   let bestResidualSum = Infinity;
@@ -500,9 +845,11 @@ export function analyzeSceneSegmentation(
   return {
     horizonDeg,
     horizonYNorm,
+    medianBoundaryYNorm,
     confidence,
     spanRatio,
     skyRatio,
+    skyType,
     waterRatio,
     groundRatio,
     urbanClutterScore,
@@ -510,5 +857,6 @@ export function analyzeSceneSegmentation(
     foregroundDetailRatio,
     hasForegroundDetail,
     isUrbanCluttered,
+    sunPointNorm,
   };
 }

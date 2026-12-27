@@ -319,7 +319,7 @@ test('validateConfig rejects missing or invalid Wave 2 config keys', () => {
     ['skyMinHueDeg', 260],
     ['waterMinHueDeg', -1],
     ['waterMaxHueDeg', 361],
-    ['waterMinHueDeg', 245],
+    ['waterMinHueDeg', 240],
     ['waterMinHueDeg', 250],
   ]) {
     const [key, val] = badHue;
@@ -448,4 +448,126 @@ test('validateConfig rejects missing or invalid Wave 2 config keys', () => {
   // Keep analysisIntervalMs at 200 (cooling constraint)
   assert.equal(config.loop.analysisIntervalMs, 200);
 });
+
+test('validateConfig validates all Wave 3 keys and supports sunset hue wraparound', () => {
+  // Sunset warm hue wraparound 320..56 is valid; out-of-range hues fail
+  const wrapOk = structuredClone(config);
+  wrapOk.sceneSegmentation.sunsetWarmMinHueDeg = 320;
+  wrapOk.sceneSegmentation.sunsetWarmMaxHueDeg = 56;
+  assert.equal(validateConfig(wrapOk).valid, true);
+
+  for (const [key, val] of [
+    ['sunsetWarmMinHueDeg', -1],
+    ['sunsetWarmMaxHueDeg', 361],
+    ['sunsetMagentaMinHueDeg', -5],
+    ['sunsetMagentaMaxHueDeg', 365],
+    ['reflectedWaterWarmMinHueDeg', -1],
+    ['reflectedWaterWarmMaxHueDeg', 361],
+  ]) {
+    const bad = structuredClone(config);
+    bad.sceneSegmentation[key] = val;
+    assert.equal(validateConfig(bad).valid, false, `expected sceneSegmentation.${key}=${val} to fail`);
+  }
+
+  // geometry.visualImuMaxRollDiffDeg
+  for (const val of [undefined, 0, -1, '5']) {
+    const bad = structuredClone(config);
+    if (val === undefined) delete bad.geometry.visualImuMaxRollDiffDeg;
+    else bad.geometry.visualImuMaxRollDiffDeg = val;
+    assert.equal(validateConfig(bad).valid, false, `expected visualImuMaxRollDiffDeg=${String(val)} to fail`);
+  }
+
+  // sceneSegmentation Wave 3 keys
+  for (const [key, val] of [
+    ['skyMinTopBotLumaDiff', -1],
+    ['skyMaxCameraPitchDeg', -1],
+    ['sunsetMinSat', -0.01],
+    ['sunsetMinSat', 1.01],
+    ['sunsetMinLuma', 256],
+    ['sunsetMaxLocalGrad', -1],
+    ['twilightCloudMaxSat', 1.01],
+    ['twilightCloudMinLuma', -1],
+    ['twilightCloudMaxLocalGrad', -1],
+    ['nightSkyMaxTopLuma', 256],
+    ['nightSkyMaxBotLuma', -1],
+    ['nightSkyMaxLuma', 256],
+    ['nightSkyMaxSat', 1.01],
+    ['nightSkyMaxLocalGrad', -1],
+    ['nightSkyMaxYRatio', -0.01],
+    ['nightSkyMaxYRatio', 1.01],
+    ['skySeedRows', 0],
+    ['skySeedRows', 1.5],
+    ['skySeedMaxGrad', -1],
+    ['skyStepLumaDropMax', -1],
+    ['skyStepLumaFloor', 256],
+    ['nightSkyStepDiffMax', -1],
+    ['minSkyTypeRatio', 1.01],
+    ['waterMinSat', -0.01],
+    ['waterMaxHorizGrad', -1],
+    ['reflectedWaterMinSkyRatio', 1.01],
+    ['reflectedWaterMinYRatio', 1.01],
+    ['reflectedWaterMinLuma', 256],
+    ['reflectedWaterMaxHorizGrad', -1],
+    ['reflectedWaterMaxVertGrad', -1],
+    ['reflectedWaterWarmMinSat', 1.01],
+    ['reflectedWaterDayMaxSat', -0.01],
+    ['reflectedWaterDayMinLuma', 256],
+    ['sunPeakMinLuma', 256],
+    ['sunMinPixels', 0],
+    ['sunMaxAreaRatio', -0.01],
+    ['sunMaxAreaRatio', 1.01],
+    ['sunBorderMarginX', 1.01],
+    ['sunBorderMarginTop', 1.01],
+    ['sunMaxYRatio', -0.01],
+    ['sunMaxYRatio', 1.01],
+  ]) {
+    const bad = structuredClone(config);
+    bad.sceneSegmentation[key] = val;
+    assert.equal(validateConfig(bad).valid, false, `expected sceneSegmentation.${key}=${val} to fail`);
+  }
+
+  // subjects Wave 3 keys
+  for (const val of [undefined, 'vase', [''], [123]]) {
+    const bad = structuredClone(config);
+    if (val === undefined) delete bad.subjects.tabletopPropCategories;
+    else bad.subjects.tabletopPropCategories = val;
+    assert.equal(validateConfig(bad).valid, false);
+  }
+  const badSkip = structuredClone(config);
+  badSkip.subjects.landscapeSkipObjectDetector = 'true';
+  assert.equal(validateConfig(badSkip).valid, false);
+
+  for (const [key, val] of [
+    ['foodSalienceBorderPx', 0],
+    ['foodSalienceBorderPx', 2.5],
+    ['foodSalienceMinColorDist', -1],
+    ['foodSalienceMinPixelRatio', 1.01],
+    ['foodSalienceMaxAreaRatio', -0.01],
+    ['foodSalienceClipLowPct', 0.95],
+    ['foodSalienceClipHighPct', 0.05],
+    ['mixedFoodDominantAreaRatio', 1.01],
+    ['mixedBgPersonMaxHeight', -0.01],
+    ['mixedFoodBottomYMin', -0.01],
+  ]) {
+    const bad = structuredClone(config);
+    bad.subjects[key] = val;
+    assert.equal(validateConfig(bad).valid, false, `expected subjects.${key}=${val} to fail`);
+  }
+
+  // modes.landscape Wave 3 keys
+  for (const [key, val] of [
+    ['sunPowerPointTolerance', undefined],
+    ['sunPowerPointTolerance', -0.01],
+    ['sunPowerPointTolerance', 1.01],
+    ['horizonAlignTolerance', undefined],
+    ['horizonAlignTolerance', -0.01],
+    ['horizonAlignTolerance', 1.01],
+  ]) {
+    const bad = structuredClone(config);
+    if (val === undefined) delete bad.modes.landscape[key];
+    else bad.modes.landscape[key] = val;
+    assert.equal(validateConfig(bad).valid, false, `expected modes.landscape.${key}=${String(val)} to fail`);
+  }
+});
+
 

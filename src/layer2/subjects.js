@@ -365,13 +365,24 @@ export function computeGroupUnionBox(boxes, edgeClipMargin = 0) {
  *   boxes: Array<{ x: number, y: number, w: number, h: number }>
  * }}
  */
-export function extractFoodDetections(detections, sourceWidth, sourceHeight, subjectsConfig) {
+export function extractFoodDetections(
+  detections,
+  sourceWidth,
+  sourceHeight,
+  subjectsConfig,
+  { includeProps = false } = {}
+) {
   if (!subjectsConfig || typeof subjectsConfig !== 'object') {
     throw new TypeError('subjectsConfig is required');
   }
-  const categories = Array.isArray(subjectsConfig.foodCategories)
+  const baseCategories = Array.isArray(subjectsConfig.foodCategories)
     ? subjectsConfig.foodCategories
     : [];
+  const propCategories =
+    includeProps && Array.isArray(subjectsConfig.tabletopPropCategories)
+      ? subjectsConfig.tabletopPropCategories
+      : [];
+  const categories = propCategories.length > 0 ? [...baseCategories, ...propCategories] : baseCategories;
   if (
     categories.length === 0 ||
     !Array.isArray(detections) ||
@@ -472,6 +483,61 @@ export function extractFoodDetections(detections, sourceWidth, sourceHeight, sub
     foodBoxNorm,
     boxes,
   };
+}
+
+/**
+ * Classify high-level scene context combining person, face, food, and outdoor sky cues.
+ * Strictly perception metadata (outside Schema 14.3 `PerceptionData`).
+ *
+ * @param {{
+ *   personCount?: number,
+ *   primaryPersonBoxNorm?: { x: number, y: number, w: number, h: number } | null,
+ *   faceBoxNorm?: { x: number, y: number, w: number, h: number } | null,
+ *   foodCount?: number,
+ *   foodBoxNorm?: { x: number, y: number, w: number, h: number } | null,
+ *   skyRatio?: number,
+ *   skyType?: string,
+ *   minSkyRatio?: number,
+ *   subjectsConfig: Record<string, any>
+ * }} params
+ * @returns {'food_with_diner_bg' | 'person_with_food' | 'food_only' | 'person_group' | 'person_solo' | 'landscape_outdoor' | 'general'}
+ */
+export function classifySceneContext({
+  personCount = 0,
+  primaryPersonBoxNorm = null,
+  faceBoxNorm = null,
+  foodCount = 0,
+  foodBoxNorm = null,
+  skyRatio = 0,
+  skyType = 'none',
+  minSkyRatio = 0,
+  subjectsConfig,
+}) {
+  if (!subjectsConfig || typeof subjectsConfig !== 'object') {
+    throw new TypeError('subjectsConfig is required');
+  }
+  if (personCount > 0 && foodCount > 0 && foodBoxNorm) {
+    const foodArea = Math.max(0, foodBoxNorm.w) * Math.max(0, foodBoxNorm.h);
+    const foodCenterY = foodBoxNorm.y + foodBoxNorm.h / 2;
+    const personHeight = Number.isFinite(primaryPersonBoxNorm?.h) ? primaryPersonBoxNorm.h : 0;
+    const hasVisibleFace = Boolean(faceBoxNorm);
+    if (
+      !hasVisibleFace &&
+      personHeight <= subjectsConfig.mixedBgPersonMaxHeight &&
+      foodArea >= subjectsConfig.mixedFoodDominantAreaRatio &&
+      foodCenterY >= subjectsConfig.mixedFoodBottomYMin
+    ) {
+      return 'food_with_diner_bg';
+    }
+    return 'person_with_food';
+  }
+  if (foodCount > 0 && personCount === 0) return 'food_only';
+  if (personCount >= 2) return 'person_group';
+  if (personCount === 1) return 'person_solo';
+  if (skyType && skyType !== 'none' && Number.isFinite(skyRatio) && skyRatio >= minSkyRatio) {
+    return 'landscape_outdoor';
+  }
+  return 'general';
 }
 
 /**
@@ -1528,7 +1594,11 @@ export class SubjectDetector {
 
         // 1. One-shot person + food scanner (INT8 EfficientDet-Lite0, CPU/XNNPACK preferred on Safari iOS)
         if (ObjectDetector && s.personModelUrl) {
-          const allowlist = ['person', ...(Array.isArray(s.foodCategories) ? s.foodCategories : [])];
+          const allowlist = [
+            'person',
+            ...(Array.isArray(s.foodCategories) ? s.foodCategories : []),
+            ...(Array.isArray(s.tabletopPropCategories) ? s.tabletopPropCategories : []),
+          ];
           const minScore = Number.isFinite(s.minFoodDetectorConfidence)
             ? Math.min(s.minPersonDetectorConfidence, s.minFoodDetectorConfidence)
             : s.minPersonDetectorConfidence;
@@ -1686,6 +1756,8 @@ export class SubjectDetector {
       unmatchedFaceCount: 0,
       foodCount: 0,
       foodBoxNorm: null,
+      foodBoxes: [],
+      foodSource: 'none',
       groupEdgeClipped: false,
       primaryPersonBoxNorm: null,
       lastStage: 'cached',
@@ -1734,7 +1806,8 @@ export class SubjectDetector {
           this._cachedPersonDetections,
           sourceWidth,
           sourceHeight,
-          s
+          s,
+          { includeProps: true }
         );
         const fused = fusePersonDetections({
           personDetections: this._cachedPersonDetections,
@@ -1759,6 +1832,8 @@ export class SubjectDetector {
           unmatchedFaceCount: 0,
           foodCount: foodResult.foodCount,
           foodBoxNorm: foodResult.foodBoxNorm,
+          foodBoxes: foodResult.boxes,
+          foodSource: foodResult.foodCount > 0 ? 'detector' : 'none',
           groupEdgeClipped: false,
           primaryPersonBoxNorm: fused.primaryPersonBoxNorm,
           lastStage,
@@ -1781,6 +1856,18 @@ export class SubjectDetector {
       }
 
       if (mode === 'landscape') {
+        if (s.landscapeSkipObjectDetector) {
+          this.lastFaceBoxNorm = null;
+          return {
+            subjects: createEmptySubjects(),
+            faceBoxNorm: null,
+            diagnostics: {
+              ...emptyDiag,
+              lastStage: 'landscape_fast',
+            },
+          };
+        }
+
         let lastStage = 'cached';
         const landscapeScanDue =
           Boolean(this.personDetector) &&
@@ -1824,6 +1911,8 @@ export class SubjectDetector {
           unmatchedFaceCount: 0,
           foodCount: 0,
           foodBoxNorm: null,
+          foodBoxes: [],
+          foodSource: 'none',
           groupEdgeClipped: fused.groupEdgeClipped,
           primaryPersonBoxNorm: fused.primaryPersonBoxNorm,
           lastStage,
@@ -1954,6 +2043,14 @@ export class SubjectDetector {
 
       this._prevPrimaryCenter = fused.primaryCenter;
 
+      const foodResult = extractFoodDetections(
+        this._cachedPersonDetections,
+        sourceWidth,
+        sourceHeight,
+        s,
+        { includeProps: false }
+      );
+
       const diagnostics = {
         rawPersonCount: fused.rawPersonCount,
         rawDetCount: fused.rawDetCount,
@@ -1961,8 +2058,10 @@ export class SubjectDetector {
         rawFaceCount: fused.rawFaceCount,
         backgroundCount: fused.backgroundCount,
         unmatchedFaceCount: fused.unmatchedFaceCount,
-        foodCount: 0,
-        foodBoxNorm: null,
+        foodCount: foodResult.foodCount,
+        foodBoxNorm: foodResult.foodBoxNorm,
+        foodBoxes: foodResult.boxes,
+        foodSource: foodResult.foodCount > 0 ? 'detector' : 'none',
         groupEdgeClipped: fused.groupEdgeClipped,
         primaryPersonBoxNorm: fused.primaryPersonBoxNorm,
         lastStage,

@@ -1,12 +1,12 @@
 # Bàn giao phiên làm việc (SESSION_HANDOVER.md)
 
-Cập nhật lần cuối: `2026-12-27` (Wave 2 Iteration 2 — Máy A)  
+Cập nhật lần cuối: `2026-12-27` (Wave 3 — Máy A)  
 Nhánh Máy A (đang mở PR #6): `feat/core-camera-and-algorithms`  
 Nhánh PR mục tiêu: `feat/pwa-and-capture-viec-9-10`  
 Nhánh Máy B trên GitHub (chưa merge): `feat/ui-ux-svg-and-training` (`c881f72`)  
 Bản deploy HTTPS (production): https://ai-photography-director.pages.dev  
-Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (immutable Iteration 2: https://a986cf32.ai-photography-director.pages.dev; Iteration 1: https://3510383e.ai-photography-director.pages.dev)  
-Tài liệu mẫu thanh cân bằng kiểu Apple (2 video quay màn hình trên Google Drive): `https://drive.google.com/drive/folders/10XVtRrOV0oX8UsZl-_xEdsy2xF5f83oe`
+Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (Wave 2 Iter 2: https://a986cf32.ai-photography-director.pages.dev; Wave 2 Iter 1: https://3510383e.ai-photography-director.pages.dev)  
+Thư mục Google Drive `Dữ l` (**CHỈ hiệu chuẩn nhận dạng Tầng 2 — tuyệt đối KHÔNG train bố cục thẩm mỹ**): `https://drive.google.com/drive/folders/10XVtRrOV0oX8UsZl-_xEdsy2xF5f83oe`
 
 ---
 
@@ -25,18 +25,18 @@ Tài liệu mẫu thanh cân bằng kiểu Apple (2 video quay màn hình trên 
 
 | Hạng mục | Máy A (Đã xong Wave 1 + Wave 2 — Core Camera & Algorithms) | Máy B (Đã đẩy `feat/ui-ux-svg-and-training` @ `c881f72`) |
 | --- | --- | --- |
-| **Phạm vi chính** | `docs/SPEC_v0.4.md`, `src/contracts/schemas.js`, `public/config.json` (266 keys), `public/rules/video-rules.json`, `src/layer1/*`–`src/layer4/*`, `src/core/createDirectorCore.js`, `src/main.js` (mỏng), `tests/*.test.js` (85/85 pass) | `src/layer5/*`, `public/ui.config.json`, `src/style.css`, 8 tệp `public/assets/poses/*.svg` + `public/poses.config.json`, `src/layer6/*`, icon PNG PWA, `manifest.webmanifest`, `index.html`, `sw.js v2`, `training/*` |
-| **Quy trình dữ liệu** | Phân đoạn trời/nước/đất/clutter thuần JS, detect/NMS/cluster đồ ăn, group union box, kiểm tra JSON Schema 14.2–14.5b | Chạy Whisper cục bộ chép 5–10 video (Mục 4.3), sửa hợp đồng `onnxScorerAdapter.js`, train/fine-tune ONNX trên Colab, test ghép thiết bị thật |
-| **Quy tắc Git** | Không push thẳng `main`, không tự merge PR #1–#6; PR #6 `feat/core-camera-and-algorithms` → `feat/pwa-and-capture-viec-9-10` | Pull Wave 2 từ `feat/core-camera-and-algorithms`, sửa `onnxScorerAdapter.js`, test thực tế trước khi merge (Human-in-the-loop Mục 13.1) |
+| **Phạm vi chính** | `src/contracts/schemas.js`, `public/config.json` (322 keys), `src/layer1/*`–`src/layer4/*`, `src/core/createDirectorCore.js`, `src/main.js` (mỏng), `tools/perception-lab/*`, `tests/*.test.js` (93/93 pass) | `src/layer5/*`, `public/ui.config.json`, `src/style.css`, 8 SVG + `public/poses.config.json`, `src/layer6/*`, icon PNG PWA, `manifest.webmanifest`, `index.html`, `sw.js v2`, `training/*` |
+| **Quy trình dữ liệu** | Phân đoạn trời ngày/hoàng hôn/đêm + nước/phản chiếu/mặt trời thuần JS, `foodSalience.js`, `classifySceneContext`, lab tăng dần Drive `Dữ l` (`perception_only_no_aesthetic_layout`) | Chạy Whisper cục bộ chép 5–10 video (Mục 4.3), sửa hợp đồng `onnxScorerAdapter.js`, train/fine-tune ONNX trên Colab (**KHÔNG** dùng ảnh chụp đại trong `Dữ l`), test ghép thiết bị thật |
+| **Quy tắc Git** | Không push thẳng `main`, không tự merge PR #1–#6; PR #6 `feat/core-camera-and-algorithms` → `feat/pwa-and-capture-viec-9-10` | Pull Wave 3 từ `feat/core-camera-and-algorithms`, sửa `onnxScorerAdapter.js`, test thực tế trước khi merge (Human-in-the-loop Mục 13.1) |
 
 ---
 
 ## 2. Checklist bắt buộc cho Máy B
 
 1. **Sửa chữ ký `src/layer6/onnxScorerAdapter.js`** theo Mục 0 (nhận `{ perception, frameMeta, modeSpec, config, options }`, không dùng `{ factors, weights }`).
-2. **Ghép Wave 2 của Máy A vào nhánh UI:** Pull `feat/core-camera-and-algorithms`, nối `state.sceneDiagnostics`, `state.subjectDiagnostics.{foodCount,foodBoxNorm,groupEdgeClipped,primaryPersonBoxNorm}`, kiểm chứng lại `src/main.js` cùng `src/layer5/*` và `src/layer6/*` trên webcam laptop, iPhone Safari thật và Action Cam USB-C.
-3. **Icon PWA PNG (`192×192`, `512×512`):** Đã thêm trên `c881f72`; giữ đồng bộ `public/manifest.webmanifest`, `index.html` và `public/sw.js v2` khi ghép nhánh.
-4. **Chép lời video bằng Whisper (Mục 4.3):** Chạy Whisper cục bộ cho 5–10 video dạy chụp ảnh (ưu tiên nhánh Người) để nạp bổ sung vào `public/rules/video-rules.json`.
+2. **Ghép Wave 3 của Máy A vào nhánh UI:** Pull `feat/core-camera-and-algorithms`, tiêu thụ `snapshot.visualGuides` / `onRenderFrame({ visualGuides })` trong `src/layer5/canvasRenderer.js` để vẽ lưới 1/3, vạch snap chân trời, vòng mặt trời 1/3, khung góc món ăn/người/nhóm và thanh góc `45°/90°`.
+3. **Tuân thủ luật Drive `Dữ l`:** Thư mục `Dữ l` (`10XVtRrOV0oX8UsZl-_xEdsy2xF5f83oe`) là ảnh chụp đại — **TUYỆT ĐỐI KHÔNG** dùng để huấn luyện bố cục thẩm mỹ ở `training/*` hay Tầng 6.
+4. **Icon PWA PNG (`192×192`, `512×512`) & Whisper (Mục 4.3):** Giữ đồng bộ `manifest.webmanifest`/`index.html`/`sw.js v2`; bổ sung luật từ 5–10 video vào `public/rules/video-rules.json`.
 
 ---
 
@@ -54,20 +54,32 @@ const core = createDirectorCore({
   posesConfigUrl: '/poses.config.json', // tùy chọn: tự bỏ qua an toàn nếu 404
   rulesUrl: '/rules/video-rules.json',  // tùy chọn: tự bỏ qua an toàn nếu 404
   onUpdate: (snapshot) => {
-    // Gọi mỗi nhịp phân tích 5 Hz, khi đổi công tắc/mode/metrics, hoặc khi track camera ngoài bị ngắt đột ngột
-    // snapshot = { frameMeta, perception, evaluation, poseFeedback, poseMetrics, metrics, state }
+    // snapshot = { frameMeta, perception, evaluation, poseFeedback, poseMetrics, visualGuides, metrics, state }
     // state.subjectDiagnostics = {
     //   rawPersonCount, rawDetCount, rawPoseCount, rawFaceCount, backgroundCount,
     //   unmatchedFaceCount, dropoutMisses, stablePersonCount, isCrowd,
-    //   foodCount, foodBoxNorm, groupEdgeClipped, primaryPersonBoxNorm, lastStage
+    //   foodCount, foodBoxNorm, foodBoxes, foodSource ('detector'|'salience'|'none'),
+    //   sceneContext ('general'|'landscape_outdoor'|'person_solo'|'person_group'|'food_only'|'food_with_diner_bg'|'person_with_food'),
+    //   groupEdgeClipped, primaryPersonBoxNorm, lastStage
     // }
     // state.sceneDiagnostics = {
-    //   skyRatio, waterRatio, groundRatio, urbanClutterScore,
-    //   jaggedRatio, foregroundDetailRatio, visualMethod
+    //   skyRatio, skyType ('day'|'sunset'|'night'|'none'), waterRatio, groundRatio,
+    //   urbanClutterScore, jaggedRatio, foregroundDetailRatio,
+    //   sunPointNorm ({ x, y, radiusNorm } | null), visualMethod
     // } | null
   },
-  onRenderFrame: ({ imuState, cameraState, frameMeta, perception, evaluation, poseFeedback, metrics }) => {
-    // Hook 60 FPS nhẹ để vẽ thanh cân bằng Apple & Double-Stroke SVG trên Canvas Tầng 5
+  onRenderFrame: ({ imuState, cameraState, frameMeta, perception, evaluation, poseFeedback, visualGuides, metrics }) => {
+    // Hook 60 FPS nhẹ để vẽ thanh cân bằng Apple & visualGuides trực tiếp lên Canvas Tầng 5
+    // visualGuides = {
+    //   mode, sceneContext,
+    //   grid: { thirdsX: [0.3333, 0.6667], thirdsY: [0.3333, 0.6667] },
+    //   horizonGuide: { detectedYNorm, detectedAngleDeg, horizonSource, targetYNorm, aligned, direction ('up'|'down'|null) } | null,
+    //   sunGuide: { currentNorm: { x, y, radiusNorm }, targetNorm: { x, y }, aligned } | null,
+    //   foregroundCue: { needsForeground, zoneYStart } | null,
+    //   subjectBoxes: [{ role ('food'|'person'|'group'), box: { x, y, w, h }, aligned, clipped }],
+    //   targetPointNorm: { x, y } | null,
+    //   pitchGuide: { pitchDeg, targetPitchDeg (45|90), aligned, inFlatLay } | null
+    // }
   },
   onError: (err, context) => {
     // context: 'camera_start' | 'analyze'
@@ -94,32 +106,20 @@ await core.start();  // Xin quyền camera & IMU song song, bật FrameLoop, t�
 | | `setAspectRatio(ratioId)`, `applyViewportRatio()`, `cycleZoom()` | Đổi tỉ lệ (`4:3`, `16:9`, `1:1`), căn khung viewport, zoom native/CSS fallback |
 | Chụp ảnh gốc | `await capture()` | Trả về `{ blob, method, frameMeta, perception, evaluation, poseFeedback, poseMetrics, metrics }` (ảnh sạch overlay, đã cắt đúng tỉ lệ & zoom hiện tại) |
 | Theo dõi & Đọc | `subscribe(listener)` | Trả về hàm hủy đăng ký `unsubscribe()` |
-| | `getSnapshot()`, `getConfig()`, `getRules()` | Đọc trạng thái mới nhất, cấu hình & luật video |
+| | `getSnapshot()`, `getConfig()`, `getRules()` | Đọc trạng thái mới nhất (gồm `visualGuides`), cấu hình & luật video |
 | | `getAvailableModes()`, `getCompatiblePoses()`, `getSubjectDetectorStatus()` | Danh sách chế độ, dáng tương thích hiện tại, trạng thái MediaPipe (`'idle'\|'loading'\|'ready'\|'fallback'`) |
 
-### Lưu ý kỹ thuật quan trọng cho Máy B (cập nhật Wave 2 Iteration 2)
-- **Tầng 1 — Single-ISP & USB-C resilience (Wave 2 Iter 2):** `CameraController.start()` bắt lỗi `NotReadableError`/`AbortError` khi `prevStream` đang hoạt động: tách listener `'ended'`, dừng `prevStream`, chờ `camera.singleIspRetryDelayMs` (`80 ms`), thử `getUserMedia` lại; nếu thất bại sẽ rollback best-effort về stream trước rồi mới ném lại lỗi gốc (có guard `_lifecycleGen !== callGen` sau `play()` và `setZoomLevel()` để tránh chạy tiếp nếu `stop()` được gọi đồng thời). Bổ sung `onTrackEnded(cb)`: khi camera ngoài USB-C (chọn theo `deviceId`) mất track đột ngột, lõi tự rơi về `defaultFacingMode` (tăng `cameraResetSeq`) rồi gọi `syncCameraResetSeq()` và `emitUpdate()` trong `createDirectorCore.js`.
-- **Tầng 2 — Phân đoạn cảnh thuần JS (`sceneSegmenter.js`, Wave 2 Iter 2):** Chạy trên buffer `160×90` RGBA (0 DOM/OpenCV/WASM), tính `skyRatio`, `waterRatio`, `groundRatio`, `foregroundDetailRatio`, `urbanClutterScore`, `jaggedRatio` và ước lượng đường chân trời ngữ nghĩa RANSAC-lite + OLS. **Iteration 2:** `geometryConfig` là tham số bắt buộc (throw `TypeError` nếu thiếu, xóa toàn bộ 8 fallback cứng `8/24/6/0.1/60/0.45/0.35/0.2`), và `skyBarrierTopRatio: 0.15` đã đưa vào `public/config.json` + validate `[0, 1]`. `GeometryTracker` tự từ chối visual horizon và rơi về IMU khi `urbanClutterScore > maxUrbanVerticalClutter` hoặc `jaggedRatio > maxJaggedRatio`. `perceptionPipeline` đưa thêm tùy chọn `lighting.bands.{bottomDetailRatio,skyRatio,waterRatio}` (đã EMA và validate `[0, 1]` trong Schema 14.3).
-- **Tầng 2 — Chế độ Đồ ăn (`food`) & nhóm (`>= 2` người) (Wave 2 Iter 2):**
-  - `ObjectDetector` mở rộng allowlist `['person', ...foodCategories]` với `normalizeDetectorPersonBox` lọc **chặt** `categoryName === 'person'` (đồ ăn không bao giờ cộng vào `personCount`).
-  - **Iteration 2:** thêm `isConfidentPersonDetection(detection, minScore)` dùng cho cả `cachedPersonOnlyCount` và `freshPersonOnlyCount` (tránh detection `'person'` `[0.30, 0.40)` vô hiệu hóa `FaceLandmarker` hoặc giữ stale `_cachedPoseList`).
-  - `extractFoodDetections()` lọc độ tin cậy/diện tích, NMS, và gom cụm đĩa gần nhau theo `foodMaxClusterMergeGap`.
-  - Ở `mode === 'food'`: chỉ chạy `ObjectDetector` mỗi `foodScanIntervalMs: 400` (bỏ qua Face/Pose/FaceMesh để mát máy), truyền `subjectBoxNorm: foodBoxNorm` vào `lighting.js` để đo bóng/luma trực tiếp trên đĩa (giữ nguyên `backlitDiff`), **giữ nguyên `primaryBoxNorm`** trong `_smoothSubjects()` dù `personCount === 0`, và **không** fallback `primaryBoxNorm` sang người nền khi `foodCount === 0`.
-  - Ở `mode === 'landscape'`: bỏ qua Face/Pose/FaceMesh, chỉ quét `ObjectDetector` mỗi `landscapePersonScanIntervalMs: 1200`; phát `avgVisibility: 0` (đã bỏ cứng `0.6`, đồng thời đổi `?? 0.6` → `?? 0` khi chưa có landmark).
-  - Khi `rawPersonCount >= 2`: xuất `groupBoxNorm` (gán làm `primaryBoxNorm`), `groupEdgeClipped`, đồng thời giữ `primaryPersonBoxNorm` cho người chính.
-- **Core (`createDirectorCore.js`, Iteration 2):** `setMode()` gọi `perceptionPipeline?.reset()` khi chuyển đổi chế độ để xóa sạch `sceneDiagnostics` và bộ đệm chống nhấp nháy cũ.
-- **Tầng 3–4 — Chế độ & tương thích hướng mũi tên (Wave 2):**
-  - `scorer.js`: sửa điểm đứt gãy `scoreHeadroomBaseline()` tại `top === headroomMax` (`0.25 -> 0.251`) khớp với `portrait.js`.
-  - `food.js`: thêm `food_edge_clip`, `food_too_far`, `food_center` có hướng (`trái/phải/lên/xuống`) và `food_pitch` có hướng (`< angle45PitchMinDeg` vs giữa 45° và flat-lay).
-  - `landscape.js`: kết hợp `bottomDetailRatio` (an toàn tương thích ngược nếu thiếu), hướng dẫn `skyRatio` có hướng (`Hạ máy...`/`Nâng máy...`), và nới chấp nhận đường chân trời giữa khung khi `waterRatio >= waterReflectionRatioMin`.
-  - `portrait.js` & `general.js`: thông điệp `'framing'` có hướng (`cx < nearest` → `"Đưa chủ thể sang phải một chút"` else trái) khớp đúng `resolveGuidanceArrowDirection` ở `src/layer5/canvasRenderer.js` của Máy B! `portrait.js` thêm phạt `groupEdgeClipPenalty: 0.45` (`key: 'joint_cut'`) và thông điệp headroom nhóm khi `personCount >= 2`.
-- **Tương thích `public/poses.config.json` của Máy B (8 pose, 10 luật):** `public/poses.config.json` trên `c881f72` dùng `left_arm_raise_deg` (không phải `shoulder_tilt_deg`). Cả 10 luật thực tế (trong tổng 16 luật hỗ trợ) đều đã có sẵn trong `src/layer4/poseGuidance.js` và đã được kiểm chứng nguyên văn trong `tests/poseGuidance.test.js` (`85/85 pass`).
-- **Quy ước `frameMeta.imu.pitchDeg` (Worker A1):** `0°` = ngang tầm mắt (`eye`), `+45°` = nghiêng xuống chụp đồ ăn, `+90°` = flat-lay nhìn thẳng xuống (`high`), `< 0°` = ngước lên trời (`low`).
-- **Định dạng 16 `rule` hỗ trợ trong `poseGuidance.js`:** `shoulder_yaw_deg`, `shoulder_tilt_deg`, `left_elbow_angle`, `right_elbow_angle`, `head_tilt_deg`, `left_knee_angle`, `right_knee_angle`, `torso_lean_deg`, `head_yaw_ratio`, `chin_pitch_ratio`, `left_arm_raise_deg`, `right_arm_raise_deg`, `left_wrist_height_ratio`, `right_wrist_height_ratio`, `hip_shift_ratio`, `stance_width_ratio`.
-- **Chuẩn tọa độ:** Toàn bộ tọa độ `0.0 → 1.0` ở Tầng 2–4 đã chuẩn hóa theo đúng vùng ảnh **đã cắt theo `aspectRatio`, đã zoom, và đã lật gương `mirrorX`** khi dùng cam trước.
-- **Lưu ý desktop không có IMU (`hasImu === false`):** `buildCameraFrameMeta()` xuất `rollDeg: 0, pitchDeg: 0, shakeScore: 0` → `GeometryTracker` trả `horizonSource: 'imu'`, `horizonConfidence: 1.0`, `isSteady: true` sau 500 ms. UI Tầng 5 nên kiểm tra `snapshot.state.imuState.hasImu`.
+### Lưu ý kỹ thuật quan trọng (cập nhật Wave 3 — Máy A)
+- **Tầng 2 — Phân đoạn cảnh Wave 3 (`sceneSegmenter.js`, `< 2.0 ms` trên `160×90`):** Pool typed array tái sử dụng + helper đơn hình (`extractPixelsAndStats`, `markSkyCandidates`, `expandSkyBfs`, `countWaterPixels`, `detectSunDisc`). Hỗ trợ 3 loại trời (`day`/`sunset`/`night`), khóa pitch (`skyMaxCameraPitchDeg: 25`), loại nước giả trên sàn gạch trong nhà (`42% → 0%`), nhận nước phản chiếu hoàng hôn & đĩa mặt trời (`sunPointNorm`).
+- **Tầng 2 — IMU-roll guard (`geometry.js`):** Khi `hasImu === true` (hoặc biên gãy/thiếu phủ ngang) và góc đường chân trời thị giác lệch `> visualImuMaxRollDiffDeg` (`5°`) so với IMU, giữ `horizonDeg = imuRollDeg` nhưng bảo toàn `horizonYNorm = medianBoundaryYNorm` (`visualMethod: 'imu_roll_semantic_y'`).
+- **Tầng 2 — Nhận dạng hỗn hợp & đồ ăn (`subjects.js`, `foodSalience.js`):** Bổ sung `tabletopPropCategories: ["vase"]`, `foodSalience.js` tách nền đĩa dự phòng khi detector bỏ sót, `classifySceneContext` (7 bối cảnh), `landscapeSkipObjectDetector: true` (`landscape_fast`, `1.9–5.8 ms`), trích xuất đồ ăn từ cache ở `general`/`portrait` không tốn thêm thời gian suy luận. Khi `general` gặp `food_with_diner_bg`, `primaryBoxNorm` khóa vào `foodBoxNorm` và xóa `clippedJoints`.
+- **Tầng 4 — Chỉ dẫn trực quan (`compositionOverlay.js`) & `landscape.js`:** `landscape.js` bỏ qua phạt `sky_ground_ratio` trong nhà và tắt cảnh báo ngược sáng khi `options.isSunsetScene === true`. `compositionOverlay.js` xuất tọa độ chuẩn hóa `0..1` trong `visualGuides` (lưới 1/3, vạch snap chân trời tự đổi xanh, chevron hướng nghiêng, vòng mặt trời 1/3, gợi ý tiền cảnh, khung góc món ăn/người/nhóm, thanh góc `45°/90°`).
+- **Quy trình lab tăng dần Google Drive `Dữ l` (`tools/perception-lab/`):**
+  - `drive-manifest.json` đã ghi sẵn 10 `fileId` Wave 3 với chính sách **`perception_only_no_aesthetic_layout`**.
+  - Chạy `node tools/perception-lab/run-drive-sim.mjs --check-new` để dò ảnh mới; `--run-new` chỉ tải & giả lập ảnh chưa có trong manifest; `--mark-learned <report.json>` chỉ do `perception-verifier` gọi sau khi mọi kiểm tra đều đạt.
+  - Bộ 3 agent: `drive-perception-scout` → `perception-tuner` → `perception-verifier`, đóng gói thành skill `drive-perception-calibration`.
+- **Tầng 1, `poses.config.json`, `pitchDeg`, 16 rule dáng & desktop không có IMU:** Giữ nguyên tương thích ngược 100% từ Wave 2 (`analysisIntervalMs: 200`, `vision_bundle-*.js` tải lười).
 - **Tự đặt lại `cameraPoseMode` khi đổi hướng camera:** `flipCamera()` và `selectCameraDevice()` tự đặt lại `cameraPoseMode = 'auto'` khi `cameraFacing` đổi (`rear` ↔ `front`).
-- **Giữ mát máy & chunk lazy:** Duy trì `analysisIntervalMs: 200` (5 Hz). `@mediapipe/tasks-vision` luôn được tải động ở chunk riêng (`dist/assets/vision_bundle-*.js`).
 
 ---
 

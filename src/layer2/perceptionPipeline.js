@@ -9,7 +9,8 @@
 
 import { analyzeLighting } from './lighting.js';
 import { GeometryTracker } from './geometry.js';
-import { computeFaceBox } from './subjects.js';
+import { computeFaceBox, classifySceneContext } from './subjects.js';
+import { detectDishSalience } from './foodSalience.js';
 import { OneEuroLandmarkFilter } from './oneEuroFilter.js';
 
 /**
@@ -156,6 +157,9 @@ export class PerceptionPipeline {
       isCrowd: false,
       foodCount: 0,
       foodBoxNorm: null,
+      foodBoxes: [],
+      foodSource: 'none',
+      sceneContext: 'general',
       groupEdgeClipped: false,
       primaryPersonBoxNorm: null,
       lastStage: 'cached',
@@ -190,6 +194,9 @@ export class PerceptionPipeline {
       foodBoxNorm: this.lastDiagnostics.foodBoxNorm
         ? { ...this.lastDiagnostics.foodBoxNorm }
         : null,
+      foodBoxes: Array.isArray(this.lastDiagnostics.foodBoxes)
+        ? this.lastDiagnostics.foodBoxes.map((b) => ({ ...b }))
+        : [],
       primaryPersonBoxNorm: this.lastDiagnostics.primaryPersonBoxNorm
         ? { ...this.lastDiagnostics.primaryPersonBoxNorm }
         : null,
@@ -327,6 +334,11 @@ export class PerceptionPipeline {
       isCrowd: stableCount >= sc.crowdCountThreshold,
       foodCount: rawDiagnostics?.foodCount ?? 0,
       foodBoxNorm: rawDiagnostics?.foodBoxNorm ? { ...rawDiagnostics.foodBoxNorm } : null,
+      foodBoxes: Array.isArray(rawDiagnostics?.foodBoxes)
+        ? rawDiagnostics.foodBoxes.map((b) => ({ ...b }))
+        : [],
+      foodSource: rawDiagnostics?.foodSource ?? 'none',
+      sceneContext: rawDiagnostics?.sceneContext ?? 'general',
       groupEdgeClipped: Boolean(rawDiagnostics?.groupEdgeClipped),
       primaryPersonBoxNorm: rawDiagnostics?.primaryPersonBoxNorm
         ? { ...rawDiagnostics.primaryPersonBoxNorm }
@@ -465,7 +477,8 @@ export class PerceptionPipeline {
    *   frameMeta: { timestampMs: number, cameraResetSeq?: number, analysisSize?: { width?: number, height?: number }, imu?: Record<string, any> },
    *   imageData?: { width: number, height: number, data: ArrayLike<number> } | null,
    *   imageSource?: any | null,
-   *   mode?: string
+   *   mode?: string,
+   *   hasImu?: boolean
    * }} params
    * @returns {{
    *   timestampMs: number,
@@ -474,7 +487,7 @@ export class PerceptionPipeline {
    *   subjects: Record<string, any>
    * }}
    */
-  analyze({ frameMeta, imageData = null, imageSource = null, mode = 'general' }) {
+  analyze({ frameMeta, imageData = null, imageSource = null, mode = 'general', hasImu = undefined }) {
     const resetSeq = frameMeta?.cameraResetSeq ?? 0;
     if (this.lastResetSeq !== null && resetSeq !== this.lastResetSeq) {
       this.reset();
@@ -501,14 +514,59 @@ export class PerceptionPipeline {
       }
     }
 
+    // 1b. Pure-JS dish salience fallback when COCO ObjectDetector misses Vietnamese plates/dishes in food mode
+    const hasValidImageData =
+      imageData &&
+      imageData.data &&
+      Number.isFinite(imageData.width) &&
+      Number.isFinite(imageData.height) &&
+      imageData.width > 0 &&
+      imageData.height > 0;
+
+    if (mode === 'food' && hasValidImageData && (rawDiagnostics?.foodCount ?? 0) === 0) {
+      const personExclude = rawDiagnostics?.primaryPersonBoxNorm
+        ? [rawDiagnostics.primaryPersonBoxNorm]
+        : rawSubjects.primaryBoxNorm && rawSubjects.personCount > 0
+          ? [rawSubjects.primaryBoxNorm]
+          : [];
+      const sal = detectDishSalience(imageData, {
+        excludeBoxes: personExclude,
+        subjectsConfig: this.config.subjects,
+      });
+      if (sal?.boxNorm) {
+        rawSubjects = {
+          ...rawSubjects,
+          primaryBoxNorm: { ...sal.boxNorm },
+        };
+        rawDiagnostics = {
+          rawPersonCount: rawSubjects.personCount ?? 0,
+          rawDetCount: 0,
+          rawPoseCount: 0,
+          rawFaceCount: 0,
+          backgroundCount: 0,
+          unmatchedFaceCount: 0,
+          groupEdgeClipped: false,
+          primaryPersonBoxNorm: null,
+          lastStage: 'food_salience',
+          ...(rawDiagnostics || {}),
+          foodCount: 1,
+          foodBoxNorm: { ...sal.boxNorm },
+          foodBoxes: [{ ...sal.boxNorm }],
+          foodSource: 'salience',
+        };
+      }
+    }
+
     // 2. Geometry (semantic scene segmentation + visual horizon + IMU fallback + steadiness timer)
     const aw = frameMeta?.analysisSize?.width;
     const ah = frameMeta?.analysisSize?.height;
     const aspectPx =
       Number.isFinite(aw) && Number.isFinite(ah) && aw > 0 && ah > 0 ? ah / aw : undefined;
+    const imuStateForGeometry =
+      hasImu !== undefined ? { ...(frameMeta?.imu ?? {}), hasImu: Boolean(hasImu) } : frameMeta?.imu ?? {};
     const rawGeometry = this.geometryTracker.update({
       imageData,
-      imuState: frameMeta?.imu ?? {},
+      imuState: imuStateForGeometry,
       timestampMs,
       aspectPx,
       mode,
@@ -516,16 +574,38 @@ export class PerceptionPipeline {
     const geometry = this._smoothGeometry(rawGeometry);
     const sceneDiagnostics = this.geometryTracker.getLastSceneDiagnostics();
 
+    // 2b. Classify unified sceneContext (person+food vs background diner vs solo/group/landscape)
+    const sceneContext = classifySceneContext({
+      personCount: rawSubjects.personCount ?? 0,
+      primaryPersonBoxNorm:
+        rawDiagnostics?.primaryPersonBoxNorm ??
+        (rawSubjects.personCount > 0 ? rawSubjects.primaryBoxNorm : null),
+      faceBoxNorm,
+      foodCount: rawDiagnostics?.foodCount ?? 0,
+      foodBoxNorm: rawDiagnostics?.foodBoxNorm ?? null,
+      skyRatio: sceneDiagnostics?.skyRatio ?? 0,
+      skyType: sceneDiagnostics?.skyType ?? 'none',
+      minSkyRatio: this.config.sceneSegmentation?.minSkyTypeRatio ?? 0,
+      subjectsConfig: this.config.subjects,
+    });
+    rawDiagnostics = {
+      ...(rawDiagnostics || {}),
+      sceneContext,
+    };
+
+    // In general mode, when a dominant dish sits in front of a partial headless diner,
+    // aim framing at the dish and drop misleading clippedJoints from the background diner.
+    if (mode === 'general' && sceneContext === 'food_with_diner_bg' && rawDiagnostics.foodBoxNorm) {
+      rawSubjects = {
+        ...rawSubjects,
+        primaryBoxNorm: { ...rawDiagnostics.foodBoxNorm },
+        clippedJoints: [],
+      };
+    }
+
     // 3. Lighting (receives faceBoxNorm, dish subjectBoxNorm in food mode, and scene ratios)
     let lighting;
-    if (
-      imageData &&
-      imageData.data &&
-      Number.isFinite(imageData.width) &&
-      Number.isFinite(imageData.height) &&
-      imageData.width > 0 &&
-      imageData.height > 0
-    ) {
+    if (hasValidImageData) {
       const subjectBoxNorm = mode === 'food' ? (rawDiagnostics?.foodBoxNorm ?? null) : null;
       const rawLighting = analyzeLighting(imageData, {
         faceBoxNorm,
