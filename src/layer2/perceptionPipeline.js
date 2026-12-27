@@ -154,6 +154,10 @@ export class PerceptionPipeline {
       dropoutMisses: 0,
       stablePersonCount: 0,
       isCrowd: false,
+      foodCount: 0,
+      foodBoxNorm: null,
+      groupEdgeClipped: false,
+      primaryPersonBoxNorm: null,
       lastStage: 'cached',
     };
   }
@@ -179,17 +183,33 @@ export class PerceptionPipeline {
 
   /**
    * Return last diagnostic snapshot (separate from Schema 14.3 `PerceptionData`).
-   * @returns {{ rawPersonCount: number, rawPoseCount: number, rawFaceCount: number, unmatchedFaceCount: number, dropoutMisses: number, stablePersonCount: number }}
    */
   getLastDiagnostics() {
-    return { ...this.lastDiagnostics };
+    return {
+      ...this.lastDiagnostics,
+      foodBoxNorm: this.lastDiagnostics.foodBoxNorm
+        ? { ...this.lastDiagnostics.foodBoxNorm }
+        : null,
+      primaryPersonBoxNorm: this.lastDiagnostics.primaryPersonBoxNorm
+        ? { ...this.lastDiagnostics.primaryPersonBoxNorm }
+        : null,
+    };
+  }
+
+  /**
+   * Return last scene segmentation diagnostics from GeometryTracker (or null).
+   */
+  getLastSceneDiagnostics() {
+    return this.geometryTracker.getLastSceneDiagnostics();
   }
 
   /**
    * Smooth raw lighting measurements while clearing face metrics immediately when face disappears.
+   * Merges optional EMA-smoothed scene ratios into `lighting.bands` when available.
    * @param {ReturnType<typeof analyzeLighting>} raw
+   * @param {Record<string, any> | null} [sceneDiagnostics=null]
    */
-  _smoothLighting(raw) {
+  _smoothLighting(raw, sceneDiagnostics = null) {
     const alpha = this.config.lighting.smoothingAlpha;
     const prev = this.smoothLighting;
 
@@ -222,6 +242,29 @@ export class PerceptionPipeline {
         centerMeanLuma: clamp(ema(pb?.centerMeanLuma, raw.bands.centerMeanLuma, alpha), 0, 255),
         centerShadowPct: clamp(ema(pb?.centerShadowPct, raw.bands.centerShadowPct, alpha), 0, 100),
       };
+      if (sceneDiagnostics) {
+        if (Number.isFinite(sceneDiagnostics.foregroundDetailRatio)) {
+          smoothed.bands.bottomDetailRatio = clamp(
+            ema(pb?.bottomDetailRatio, sceneDiagnostics.foregroundDetailRatio, alpha),
+            0,
+            1
+          );
+        }
+        if (Number.isFinite(sceneDiagnostics.skyRatio)) {
+          smoothed.bands.skyRatio = clamp(
+            ema(pb?.skyRatio, sceneDiagnostics.skyRatio, alpha),
+            0,
+            1
+          );
+        }
+        if (Number.isFinite(sceneDiagnostics.waterRatio)) {
+          smoothed.bands.waterRatio = clamp(
+            ema(pb?.waterRatio, sceneDiagnostics.waterRatio, alpha),
+            0,
+            1
+          );
+        }
+      }
     }
 
     this.smoothLighting = smoothed;
@@ -256,14 +299,21 @@ export class PerceptionPipeline {
    * frameScale/postureBase, and filter landmarks with 1-Euro adaptive smoothing.
    * @param {ReturnType<typeof emptySubjects>} raw
    * @param {number} timestampMs
-   * @param {Record<string, number> | null} rawDiagnostics
+   * @param {Record<string, any> | null} rawDiagnostics
+   * @param {string} [mode='general']
    */
-  _smoothSubjects(raw, timestampMs, rawDiagnostics = null) {
+  _smoothSubjects(raw, timestampMs, rawDiagnostics = null, mode = 'general') {
     const sc = this.config.subjects;
     const rawCount = raw?.personCount ?? 0;
     const stage = rawDiagnostics?.lastStage ?? null;
-    const isFreshScan = !stage || stage === 'scan';
-    const isFreshZero = !stage || stage === 'scan' || stage === 'pose';
+    const isFreshScan =
+      !stage || stage === 'scan' || stage === 'food_scan' || stage === 'landscape_scan';
+    const isFreshZero =
+      !stage ||
+      stage === 'scan' ||
+      stage === 'pose' ||
+      stage === 'food_scan' ||
+      stage === 'landscape_scan';
 
     const buildDiag = (stableCount, misses) => ({
       rawPersonCount: rawCount,
@@ -275,10 +325,34 @@ export class PerceptionPipeline {
       dropoutMisses: misses,
       stablePersonCount: stableCount,
       isCrowd: stableCount >= sc.crowdCountThreshold,
+      foodCount: rawDiagnostics?.foodCount ?? 0,
+      foodBoxNorm: rawDiagnostics?.foodBoxNorm ? { ...rawDiagnostics.foodBoxNorm } : null,
+      groupEdgeClipped: Boolean(rawDiagnostics?.groupEdgeClipped),
+      primaryPersonBoxNorm: rawDiagnostics?.primaryPersonBoxNorm
+        ? { ...rawDiagnostics.primaryPersonBoxNorm }
+        : null,
       lastStage: stage ?? 'cached',
     });
 
     if (!raw || rawCount === 0) {
+      if (mode === 'food' && raw?.primaryBoxNorm) {
+        this.smoothAvgVisibility = null;
+        this.landmarkFilter.reset();
+        this.countWindow = [];
+        this.scaleWindow = [];
+        this.postureWindow = [];
+        this.stablePersonCount = 0;
+        this.dropoutMisses = 0;
+        this.lastStableSubjects = null;
+        this.lastPrimaryCenter = null;
+        this.lastDiagnostics = buildDiag(0, 0);
+        return {
+          ...emptySubjects(),
+          personCount: 0,
+          primaryBoxNorm: { ...raw.primaryBoxNorm },
+        };
+      }
+
       if (this.lastStableSubjects && this.stablePersonCount > 0) {
         const nextMisses = isFreshZero ? this.dropoutMisses + 1 : this.dropoutMisses;
         if (nextMisses < sc.dropoutGraceFrames) {
@@ -427,27 +501,7 @@ export class PerceptionPipeline {
       }
     }
 
-    // 2. Lighting (receives faceBoxNorm so blown-out face detection works accurately)
-    let lighting;
-    if (
-      imageData &&
-      imageData.data &&
-      Number.isFinite(imageData.width) &&
-      Number.isFinite(imageData.height) &&
-      imageData.width > 0 &&
-      imageData.height > 0
-    ) {
-      const rawLighting = analyzeLighting(imageData, {
-        faceBoxNorm,
-        lightingConfig: this.config.lighting,
-      });
-      lighting = this._smoothLighting(rawLighting);
-    } else {
-      lighting = emptyLighting();
-      this.smoothLighting = null;
-    }
-
-    // 3. Geometry (visual horizon + IMU fallback + continuous steadiness timer)
+    // 2. Geometry (semantic scene segmentation + visual horizon + IMU fallback + steadiness timer)
     const aw = frameMeta?.analysisSize?.width;
     const ah = frameMeta?.analysisSize?.height;
     const aspectPx =
@@ -457,11 +511,35 @@ export class PerceptionPipeline {
       imuState: frameMeta?.imu ?? {},
       timestampMs,
       aspectPx,
+      mode,
     });
     const geometry = this._smoothGeometry(rawGeometry);
+    const sceneDiagnostics = this.geometryTracker.getLastSceneDiagnostics();
 
-    // 4. Stabilized subjects
-    const subjects = this._smoothSubjects(rawSubjects, timestampMs, rawDiagnostics);
+    // 3. Lighting (receives faceBoxNorm, dish subjectBoxNorm in food mode, and scene ratios)
+    let lighting;
+    if (
+      imageData &&
+      imageData.data &&
+      Number.isFinite(imageData.width) &&
+      Number.isFinite(imageData.height) &&
+      imageData.width > 0 &&
+      imageData.height > 0
+    ) {
+      const subjectBoxNorm = mode === 'food' ? (rawDiagnostics?.foodBoxNorm ?? null) : null;
+      const rawLighting = analyzeLighting(imageData, {
+        faceBoxNorm,
+        subjectBoxNorm,
+        lightingConfig: this.config.lighting,
+      });
+      lighting = this._smoothLighting(rawLighting, sceneDiagnostics);
+    } else {
+      lighting = emptyLighting();
+      this.smoothLighting = null;
+    }
+
+    // 4. Stabilized subjects (preserves food primaryBoxNorm when personCount === 0 in food mode)
+    const subjects = this._smoothSubjects(rawSubjects, timestampMs, rawDiagnostics, mode);
 
     return {
       timestampMs,

@@ -133,4 +133,136 @@ test('GeometryTracker accumulates steadyDurationMs and resets immediately on sha
   tracker.reset();
   const g4 = tracker.update({ imageData: null, imuState: steadyImu, timestampMs: 2000 });
   assert.equal(g4.steadyDurationMs, 0);
+  assert.equal(tracker.getLastSceneDiagnostics(), null);
+});
+
+import { analyzeSceneSegmentation } from '../src/layer2/sceneSegmenter.js';
+
+function makeColorScene(w, h, pixelFn) {
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const [r, g, b] = pixelFn(x, y, w, h);
+      const idx = (y * w + x) * 4;
+      data[idx] = r;
+      data[idx + 1] = g;
+      data[idx + 2] = b;
+      data[idx + 3] = 255;
+    }
+  }
+  return { width: w, height: h, data };
+}
+
+test('analyzeSceneSegmentation detects clean blue sky + textured ground horizon and rejects disconnected bright bottom patch', () => {
+  const w = 160;
+  const h = 90;
+  const img = makeColorScene(w, h, (x, y) => {
+    const hy = 30 + (x - w / 2) * Math.tan((8 * Math.PI) / 180);
+    if (y < hy) return [120, 180, 240]; // blue sky
+    // Disconnected bright white shirt/table patch in lower-middle frame
+    if (y >= 62 && y < 78 && x >= 60 && x < 100) return [245, 245, 245];
+    // Textured green/brown foreground in bottom third
+    if (y >= 60) {
+      const tex = (x + y) % 2 === 0 ? 40 : 100;
+      return [tex, tex + 25, 30];
+    }
+    return [90, 110, 50];
+  });
+
+  const scene = analyzeSceneSegmentation(img, config.sceneSegmentation, config.geometry);
+  assert.equal(scene.isUrbanCluttered, false);
+  assert.ok(scene.skyRatio > 0.25 && scene.skyRatio < 0.45, `skyRatio=${scene.skyRatio}`);
+  assert.ok(scene.groundRatio > 0.4, `groundRatio=${scene.groundRatio}`);
+  assert.ok(scene.foregroundDetailRatio >= config.sceneSegmentation.foregroundDetailMinRatio);
+  assert.equal(scene.hasForegroundDetail, true);
+  assert.ok(Math.abs(scene.horizonDeg - 8) < 1.8, `horizonDeg=${scene.horizonDeg}`);
+  assert.ok(scene.confidence >= config.geometry.visualMinConfidence);
+  assert.ok(scene.spanRatio >= config.sceneSegmentation.minBoundarySpanRatio);
+
+  const tracker = new GeometryTracker(config);
+  const g = tracker.update({ imageData: img, imuState: { rollDeg: -5, shakeScore: 0 }, timestampMs: 1000, mode: 'landscape' });
+  assert.equal(g.horizonSource, 'ai_segmentation');
+  assert.ok(Math.abs(g.horizonDeg - 8) < 1.8);
+  assert.equal(tracker.getLastSceneDiagnostics().visualMethod, 'semantic_sky');
+});
+
+test('GeometryTracker rejects urban vertical clutter and jagged skylines to IMU fallback', () => {
+  const w = 160;
+  const h = 90;
+
+  // Urban vertical stripes -> urbanClutterScore > maxUrbanVerticalClutter
+  const cluttered = makeColorScene(w, h, (x) => (x % 4 < 2 ? [220, 220, 230] : [40, 40, 50]));
+  const clutterScene = analyzeSceneSegmentation(cluttered, config.sceneSegmentation, config.geometry);
+  assert.ok(clutterScene.urbanClutterScore > config.sceneSegmentation.maxUrbanVerticalClutter);
+  assert.equal(clutterScene.isUrbanCluttered, true);
+
+  const tracker = new GeometryTracker(config);
+  const gClutter = tracker.update({
+    imageData: cluttered,
+    imuState: { rollDeg: -4.2, shakeScore: 0 },
+    timestampMs: 1000,
+    mode: 'landscape',
+  });
+  assert.equal(gClutter.horizonSource, 'imu');
+  assert.equal(gClutter.horizonDeg, -4.2);
+  assert.equal(tracker.getLastSceneDiagnostics().visualMethod, 'imu_clutter_rejected');
+
+  // Jagged skyline (alternating tall/short towers) -> jaggedRatio > maxJaggedRatio
+  const jagged = makeColorScene(w, h, (x, y) => {
+    const towerIdx = Math.floor(x / 7);
+    const roofY = towerIdx % 2 === 0 ? 18 : 54;
+    return y < roofY ? [135, 190, 245] : [60, 55, 50];
+  });
+  const jaggedScene = analyzeSceneSegmentation(jagged, config.sceneSegmentation, config.geometry);
+  assert.ok(jaggedScene.jaggedRatio > config.sceneSegmentation.maxJaggedRatio, `jaggedRatio=${jaggedScene.jaggedRatio}`);
+  assert.equal(jaggedScene.isUrbanCluttered, true);
+
+  const gJagged = tracker.update({
+    imageData: jagged,
+    imuState: { rollDeg: 2.5, shakeScore: 0 },
+    timestampMs: 1200,
+    mode: 'landscape',
+  });
+  assert.equal(gJagged.horizonSource, 'imu');
+  assert.equal(gJagged.horizonDeg, 2.5);
+  assert.equal(tracker.getLastSceneDiagnostics().visualMethod, 'imu_clutter_rejected');
+});
+
+test('analyzeSceneSegmentation detects calm water, flat foreground, and runs 160x90 under 2ms', () => {
+  const w = 160;
+  const h = 90;
+  // Bright sky top (0..30), dark shoreline barrier (30..36), calm blue water (36..90)
+  const lake = makeColorScene(w, h, (_x, y) => {
+    if (y < 30) return [150, 200, 250];
+    if (y < 36) return [40, 70, 35];
+    return [70, 125, 165]; // smooth blue-cyan calm water
+  });
+  const scene = analyzeSceneSegmentation(lake, config.sceneSegmentation, config.geometry);
+  assert.ok(scene.skyRatio > 0.28, `skyRatio=${scene.skyRatio}`);
+  assert.ok(scene.waterRatio > 0.45, `waterRatio=${scene.waterRatio}`);
+  assert.equal(scene.foregroundDetailRatio, 0);
+  assert.equal(scene.hasForegroundDetail, false);
+  assert.ok(Math.abs(scene.skyRatio + scene.waterRatio + scene.groundRatio - 1) < 1e-6);
+
+  // Backward compatibility when config.sceneSegmentation is omitted
+  const legacyTracker = new GeometryTracker({ geometry: config.geometry, imu: config.imu });
+  const legacy = legacyTracker.update({
+    imageData: makeHorizonImage(160, 90, () => 30),
+    imuState: { rollDeg: 0, shakeScore: 0 },
+    timestampMs: 1000,
+  });
+  assert.equal(legacy.horizonSource, 'ai_segmentation');
+  assert.equal(legacyTracker.getLastSceneDiagnostics(), null);
+
+  // Performance budget check: < 2ms average per 160x90 frame
+  for (let i = 0; i < 5; i += 1) {
+    analyzeSceneSegmentation(lake, config.sceneSegmentation, config.geometry);
+  }
+  const iters = 40;
+  const t0 = performance.now();
+  for (let i = 0; i < iters; i += 1) {
+    analyzeSceneSegmentation(lake, config.sceneSegmentation, config.geometry);
+  }
+  const avgMs = (performance.now() - t0) / iters;
+  assert.ok(avgMs < 2.0, `expected < 2ms per 160x90 frame, got ${avgMs.toFixed(3)}ms`);
 });

@@ -4,6 +4,8 @@
  * confidence/span rules, and tracks continuous device steadiness.
  */
 
+import { analyzeSceneSegmentation } from './sceneSegmenter.js';
+
 const BT601_R = 0.299;
 const BT601_G = 0.587;
 const BT601_B = 0.114;
@@ -309,7 +311,7 @@ export function selectHorizon({ visual = null, imuRollDeg = 0, geometryConfig })
  */
 export class GeometryTracker {
   /**
-   * @param {{ geometry: Record<string, number>, imu: Record<string, number> }} config
+   * @param {{ geometry: Record<string, any>, imu: Record<string, number>, sceneSegmentation?: Record<string, number> }} config
    */
   constructor(config) {
     if (!config || !config.geometry || !config.imu) {
@@ -317,14 +319,33 @@ export class GeometryTracker {
     }
     this.geometryConfig = config.geometry;
     this.imuConfig = config.imu;
+    this.sceneConfig = config.sceneSegmentation || null;
     this.steadySinceMs = null;
     this.steadyDurationMs = 0;
+    this.lastSceneDiagnostics = null;
   }
 
-  /** Clear continuous steadiness timer (e.g. on cameraResetSeq change). */
+  /** Clear continuous steadiness timer and last scene diagnostics (e.g. on cameraResetSeq change). */
   reset() {
     this.steadySinceMs = null;
     this.steadyDurationMs = 0;
+    this.lastSceneDiagnostics = null;
+  }
+
+  /**
+   * Return last scene segmentation diagnostics (shallow copy) or null if unavailable.
+   * @returns {{
+   *   skyRatio: number,
+   *   waterRatio: number,
+   *   groundRatio: number,
+   *   urbanClutterScore: number,
+   *   jaggedRatio: number,
+   *   foregroundDetailRatio: number,
+   *   visualMethod: string
+   * } | null}
+   */
+  getLastSceneDiagnostics() {
+    return this.lastSceneDiagnostics ? { ...this.lastSceneDiagnostics } : null;
   }
 
   /**
@@ -334,7 +355,8 @@ export class GeometryTracker {
    *   imageData?: { width: number, height: number, data: ArrayLike<number> } | null,
    *   imuState?: { rollDeg?: number, smoothRollDeg?: number, rawRollDeg?: number, shakeScore?: number },
    *   timestampMs: number,
-   *   aspectPx?: number
+   *   aspectPx?: number,
+   *   mode?: string
    * }} params
    * @returns {{
    *   horizonDeg: number,
@@ -345,7 +367,8 @@ export class GeometryTracker {
    *   steadyDurationMs: number
    * }}
    */
-  update({ imageData = null, imuState = {}, timestampMs, aspectPx }) {
+  update({ imageData = null, imuState = {}, timestampMs, aspectPx, mode = 'general' }) {
+    void mode;
     const nowMs = Number.isFinite(timestampMs) ? timestampMs : 0;
 
     let imuRollDeg = 0;
@@ -357,10 +380,69 @@ export class GeometryTracker {
       imuRollDeg = imuState.rawRollDeg;
     }
 
-    const visual = imageData
-      ? estimateVisualHorizon(imageData, this.geometryConfig, aspectPx)
-      : null;
-    const selected = selectHorizon({ visual, imuRollDeg, geometryConfig: this.geometryConfig });
+    let selected;
+    if (imageData && this.sceneConfig) {
+      const scene = analyzeSceneSegmentation(
+        imageData,
+        this.sceneConfig,
+        this.geometryConfig,
+        aspectPx
+      );
+      const isCluttered =
+        scene.isUrbanCluttered ||
+        scene.urbanClutterScore > this.sceneConfig.maxUrbanVerticalClutter ||
+        scene.jaggedRatio > this.sceneConfig.maxJaggedRatio;
+
+      let visualMethod;
+      if (isCluttered) {
+        selected = selectHorizon({
+          visual: null,
+          imuRollDeg,
+          geometryConfig: this.geometryConfig,
+        });
+        visualMethod = 'imu_clutter_rejected';
+      } else if (
+        scene.skyRatio >= this.sceneConfig.minSkyRatioForHorizon &&
+        scene.spanRatio >= this.sceneConfig.minBoundarySpanRatio &&
+        scene.confidence >= this.geometryConfig.visualMinConfidence &&
+        Math.abs(scene.horizonDeg) <= this.geometryConfig.visualMaxAbsRollDeg
+      ) {
+        selected = {
+          horizonDeg: scene.horizonDeg,
+          horizonSource: 'ai_segmentation',
+          horizonConfidence: clamp(scene.confidence, 0, 1),
+          horizonYNorm: Number.isFinite(scene.horizonYNorm)
+            ? clamp(scene.horizonYNorm, 0, 1)
+            : null,
+        };
+        visualMethod = 'semantic_sky';
+      } else {
+        const visual = estimateVisualHorizon(imageData, this.geometryConfig, aspectPx);
+        selected = selectHorizon({
+          visual,
+          imuRollDeg,
+          geometryConfig: this.geometryConfig,
+        });
+        visualMethod =
+          selected.horizonSource === 'ai_segmentation' ? 'edge_fallback' : 'imu_fallback';
+      }
+
+      this.lastSceneDiagnostics = {
+        skyRatio: clamp(scene.skyRatio, 0, 1),
+        waterRatio: clamp(scene.waterRatio, 0, 1),
+        groundRatio: clamp(scene.groundRatio, 0, 1),
+        urbanClutterScore: clamp(scene.urbanClutterScore, 0, 1),
+        jaggedRatio: clamp(scene.jaggedRatio, 0, 1),
+        foregroundDetailRatio: clamp(scene.foregroundDetailRatio, 0, 1),
+        visualMethod,
+      };
+    } else {
+      this.lastSceneDiagnostics = null;
+      const visual = imageData
+        ? estimateVisualHorizon(imageData, this.geometryConfig, aspectPx)
+        : null;
+      selected = selectHorizon({ visual, imuRollDeg, geometryConfig: this.geometryConfig });
+    }
 
     const shakeScore = Number.isFinite(imuState?.shakeScore) ? imuState.shakeScore : 0;
     if (shakeScore <= this.imuConfig.shakeSteadyMax) {

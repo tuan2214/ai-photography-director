@@ -412,3 +412,140 @@ test('PerceptionPipeline gates crowd count updates on fresh scan ticks and requi
   assert.equal(run(2800).subjects.personCount, 3); // 1st fresh scan seeing 5 held
   assert.equal(run(3400).subjects.personCount, 5); // 2nd fresh scan confirms 5
 });
+
+test('PerceptionPipeline preserves food primaryBoxNorm with 0 people, overrides dish lighting, merges scene bands, and resets cleanly', () => {
+  const dishBox = { x: 0.0, y: 0.0, w: 0.25, h: 0.25 };
+  const foodDetector = {
+    detectWithFaceBox(_source, _ts, opts) {
+      assert.equal(opts.mode, 'food');
+      return {
+        subjects: {
+          personCount: 0,
+          primaryBoxNorm: dishBox,
+          frameScale: null,
+          postureBase: null,
+          clippedJoints: [],
+          faceIssues: [],
+          avgVisibility: 0,
+          landmarks2D: {},
+        },
+        faceBoxNorm: null,
+        diagnostics: {
+          rawPersonCount: 0,
+          rawDetCount: 0,
+          rawPoseCount: 0,
+          rawFaceCount: 0,
+          backgroundCount: 0,
+          unmatchedFaceCount: 0,
+          foodCount: 1,
+          foodBoxNorm: dishBox,
+          groupEdgeClipped: false,
+          primaryPersonBoxNorm: null,
+          lastStage: 'food_scan',
+        },
+      };
+    },
+  };
+
+  // Frame is bright (210) everywhere except dark dishBox (25) at top-left
+  const w = 160;
+  const h = 90;
+  const foodData = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const inDish = x < Math.ceil(w * 0.25) && y < Math.ceil(h * 0.25);
+      const val = inDish ? 25 : 210;
+      const idx = (y * w + x) * 4;
+      foodData[idx] = val;
+      foodData[idx + 1] = val;
+      foodData[idx + 2] = val;
+      foodData[idx + 3] = 255;
+    }
+  }
+
+  const pipeline = new PerceptionPipeline({ config, subjectDetector: foodDetector });
+  const pf = pipeline.analyze({
+    frameMeta: {
+      timestampMs: 1000,
+      cameraResetSeq: 0,
+      analysisSize: { width: 320, height: 180 },
+      imu: { rollDeg: 0, shakeScore: 0 },
+    },
+    imageData: { width: w, height: h, data: foodData },
+    imageSource: {},
+    mode: 'food',
+  });
+  assert.equal(validatePerceptionData(pf).valid, true);
+  assert.equal(pf.subjects.personCount, 0);
+  assert.deepEqual(pf.subjects.primaryBoxNorm, dishBox);
+  assert.ok(pf.lighting.bands.centerMeanLuma < 40, `expected dark dish luma, got ${pf.lighting.bands.centerMeanLuma}`);
+  assert.equal(pf.lighting.bands.centerShadowPct, 100);
+  assert.equal(pipeline.getLastDiagnostics().foodCount, 1);
+  assert.deepEqual(pipeline.getLastDiagnostics().foodBoxNorm, dishBox);
+
+  // Landscape scene ratios merged and EMA-smoothed into lighting.bands
+  const sceneData = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const idx = (y * w + x) * 4;
+      if (y < 30) {
+        sceneData[idx] = 140; sceneData[idx + 1] = 195; sceneData[idx + 2] = 250; // sky
+      } else if (y < 60) {
+        sceneData[idx] = 65; sceneData[idx + 1] = 125; sceneData[idx + 2] = 175; // water
+      } else {
+        const g = (x + y) % 2 === 0 ? 40 : 120;
+        sceneData[idx] = g; sceneData[idx + 1] = g + 20; sceneData[idx + 2] = 35; // textured fg
+      }
+      sceneData[idx + 3] = 255;
+    }
+  }
+  const pl1 = pipeline.analyze({
+    frameMeta: {
+      timestampMs: 1200,
+      cameraResetSeq: 1,
+      analysisSize: { width: 320, height: 180 },
+      imu: { rollDeg: 0, shakeScore: 0 },
+    },
+    imageData: { width: w, height: h, data: sceneData },
+    imageSource: null,
+    mode: 'landscape',
+  });
+  assert.equal(validatePerceptionData(pl1).valid, true);
+  const sceneDiag = pipeline.getLastSceneDiagnostics();
+  assert.ok(sceneDiag !== null);
+  assert.equal(sceneDiag.visualMethod, 'semantic_sky');
+  assert.ok(pl1.lighting.bands.skyRatio > 0.25 && pl1.lighting.bands.skyRatio < 0.45);
+  assert.ok(pl1.lighting.bands.waterRatio > 0.25 && pl1.lighting.bands.waterRatio < 0.45);
+  assert.ok(pl1.lighting.bands.bottomDetailRatio > 0.5);
+
+  // Second landscape frame with flat gray resets ratios via EMA (damped, not instant jump)
+  const pl2 = pipeline.analyze({
+    frameMeta: {
+      timestampMs: 1400,
+      cameraResetSeq: 1,
+      analysisSize: { width: 320, height: 180 },
+      imu: { rollDeg: 0, shakeScore: 0 },
+    },
+    imageData: makeSolidImage(w, h, 80),
+    imageSource: null,
+    mode: 'landscape',
+  });
+  assert.equal(validatePerceptionData(pl2).valid, true);
+  assert.ok(pl2.lighting.bands.skyRatio > 0.1 && pl2.lighting.bands.skyRatio < pl1.lighting.bands.skyRatio);
+  assert.ok(pl2.lighting.bands.bottomDetailRatio > 0.2 && pl2.lighting.bands.bottomDetailRatio < pl1.lighting.bands.bottomDetailRatio);
+
+  // cameraResetSeq change clears scene diagnostics & smooth buffers cleanly
+  pipeline.analyze({
+    frameMeta: {
+      timestampMs: 1600,
+      cameraResetSeq: 2,
+      analysisSize: { width: 320, height: 180 },
+      imu: { rollDeg: 0, shakeScore: 0 },
+    },
+    imageData: null,
+    imageSource: null,
+    mode: 'landscape',
+  });
+  assert.equal(pipeline.getLastSceneDiagnostics(), null);
+  assert.equal(pipeline.getLastDiagnostics().foodCount, 0);
+});

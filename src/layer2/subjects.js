@@ -261,7 +261,8 @@ export function normalizeDetectorFaceBox(detection, sourceWidth, sourceHeight) {
 
 /**
  * Normalize a MediaPipe ObjectDetector detection boundingBox (pixel coords) to [0, 1] box.
- * Only accepts category `'person'` when categoryName is provided.
+ * Strictly requires category `'person'` (case-insensitive) so food or other classes
+ * never inflate `personCount`.
  * @param {{ boundingBox?: { originX: number, originY: number, width: number, height: number }, categories?: Array<{ categoryName?: string, score?: number }> }} detection
  * @param {number} sourceWidth
  * @param {number} sourceHeight
@@ -269,10 +270,192 @@ export function normalizeDetectorFaceBox(detection, sourceWidth, sourceHeight) {
  */
 export function normalizeDetectorPersonBox(detection, sourceWidth, sourceHeight) {
   const cat = detection?.categories?.[0];
-  if (cat?.categoryName && cat.categoryName.toLowerCase() !== 'person') {
+  if (typeof cat?.categoryName !== 'string' || cat.categoryName.toLowerCase() !== 'person') {
     return null;
   }
   return normalizeDetectorFaceBox(detection, sourceWidth, sourceHeight);
+}
+
+/**
+ * Compute union bounding box across normalized boxes and detect side/top edge clipping.
+ * @param {Array<{ x: number, y: number, w: number, h: number } | null>} boxes
+ * @param {number} [edgeClipMargin=0]
+ * @returns {{ groupBoxNorm: { x: number, y: number, w: number, h: number } | null, groupEdgeClipped: boolean }}
+ */
+export function computeGroupUnionBox(boxes, edgeClipMargin = 0) {
+  if (!Array.isArray(boxes) || boxes.length === 0) {
+    return { groupBoxNorm: null, groupEdgeClipped: false };
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let validCount = 0;
+
+  for (const box of boxes) {
+    if (
+      !box ||
+      !Number.isFinite(box.x) ||
+      !Number.isFinite(box.y) ||
+      !Number.isFinite(box.w) ||
+      !Number.isFinite(box.h) ||
+      box.w <= 0 ||
+      box.h <= 0
+    ) {
+      continue;
+    }
+    const x1 = clamp(box.x, 0, 1);
+    const y1 = clamp(box.y, 0, 1);
+    const x2 = clamp(box.x + box.w, x1, 1);
+    const y2 = clamp(box.y + box.h, y1, 1);
+    if (x2 <= x1 || y2 <= y1) continue;
+    if (x1 < minX) minX = x1;
+    if (y1 < minY) minY = y1;
+    if (x2 > maxX) maxX = x2;
+    if (y2 > maxY) maxY = y2;
+    validCount += 1;
+  }
+
+  if (validCount === 0) {
+    return { groupBoxNorm: null, groupEdgeClipped: false };
+  }
+
+  const groupBoxNorm = {
+    x: minX,
+    y: minY,
+    w: maxX - minX,
+    h: maxY - minY,
+  };
+  const margin = Number.isFinite(edgeClipMargin) ? edgeClipMargin : 0;
+  const groupEdgeClipped =
+    groupBoxNorm.x <= margin ||
+    groupBoxNorm.x + groupBoxNorm.w >= 1 - margin ||
+    groupBoxNorm.y <= margin;
+
+  return { groupBoxNorm, groupEdgeClipped };
+}
+
+/**
+ * Filter, NMS, and cluster ObjectDetector food/dish detections around the largest dish.
+ *
+ * @param {Array<{ boundingBox?: { originX: number, originY: number, width: number, height: number }, categories?: Array<{ categoryName?: string, score?: number }> }>} detections
+ * @param {number} sourceWidth
+ * @param {number} sourceHeight
+ * @param {Record<string, any>} subjectsConfig
+ * @returns {{
+ *   foodCount: number,
+ *   foodBoxNorm: { x: number, y: number, w: number, h: number } | null,
+ *   boxes: Array<{ x: number, y: number, w: number, h: number }>
+ * }}
+ */
+export function extractFoodDetections(detections, sourceWidth, sourceHeight, subjectsConfig) {
+  if (!subjectsConfig || typeof subjectsConfig !== 'object') {
+    throw new TypeError('subjectsConfig is required');
+  }
+  const categories = Array.isArray(subjectsConfig.foodCategories)
+    ? subjectsConfig.foodCategories
+    : [];
+  if (
+    categories.length === 0 ||
+    !Array.isArray(detections) ||
+    detections.length === 0 ||
+    !Number.isFinite(sourceWidth) ||
+    !Number.isFinite(sourceHeight) ||
+    sourceWidth <= 0 ||
+    sourceHeight <= 0
+  ) {
+    return { foodCount: 0, foodBoxNorm: null, boxes: [] };
+  }
+
+  const foodSet = new Set(categories.map((c) => String(c).toLowerCase()));
+  const minConf = subjectsConfig.minFoodDetectorConfidence;
+  const minArea = subjectsConfig.minFoodBoxArea;
+  const nmsIouMax = subjectsConfig.foodNmsIouMax;
+  const maxGap = subjectsConfig.foodMaxClusterMergeGap;
+
+  const candidates = [];
+  for (const det of detections) {
+    const cat = det?.categories?.[0];
+    const name = typeof cat?.categoryName === 'string' ? cat.categoryName.toLowerCase() : '';
+    if (!foodSet.has(name)) continue;
+
+    const norm = normalizeDetectorFaceBox(det, sourceWidth, sourceHeight);
+    if (!norm) continue;
+    if (norm.score < minConf) continue;
+
+    const area = norm.box.w * norm.box.h;
+    if (area < minArea) continue;
+
+    candidates.push({
+      box: norm.box,
+      score: norm.score,
+      area,
+    });
+  }
+
+  if (candidates.length === 0) {
+    return { foodCount: 0, foodBoxNorm: null, boxes: [] };
+  }
+
+  candidates.sort((a, b) => b.score - a.score || b.area - a.area);
+  const kept = [];
+  for (const cand of candidates) {
+    const isDup = kept.some((k) => computeBoxIoU(cand.box, k.box) >= nmsIouMax);
+    if (!isDup) {
+      kept.push(cand);
+    }
+  }
+
+  // Seed cluster with the largest dish (tie-break higher confidence)
+  let seedIdx = 0;
+  for (let i = 1; i < kept.length; i += 1) {
+    if (
+      kept[i].area > kept[seedIdx].area ||
+      (kept[i].area === kept[seedIdx].area && kept[i].score > kept[seedIdx].score)
+    ) {
+      seedIdx = i;
+    }
+  }
+
+  const inCluster = new Uint8Array(kept.length);
+  const queue = [seedIdx];
+  inCluster[seedIdx] = 1;
+
+  for (let head = 0; head < queue.length; head += 1) {
+    const curr = kept[queue[head]].box;
+    for (let i = 0; i < kept.length; i += 1) {
+      if (inCluster[i] === 1) continue;
+      const other = kept[i].box;
+      const gapX = Math.max(
+        0,
+        Math.max(curr.x, other.x) - Math.min(curr.x + curr.w, other.x + other.w)
+      );
+      const gapY = Math.max(
+        0,
+        Math.max(curr.y, other.y) - Math.min(curr.y + curr.h, other.y + other.h)
+      );
+      if (gapX <= maxGap && gapY <= maxGap) {
+        inCluster[i] = 1;
+        queue.push(i);
+      }
+    }
+  }
+
+  const clusterBoxes = [];
+  for (let i = 0; i < kept.length; i += 1) {
+    if (inCluster[i] === 1) {
+      clusterBoxes.push(kept[i].box);
+    }
+  }
+  const { groupBoxNorm: foodBoxNorm } = computeGroupUnionBox(clusterBoxes, 0);
+  const boxes = kept.map((k) => k.box);
+
+  return {
+    foodCount: boxes.length,
+    foodBoxNorm,
+    boxes,
+  };
 }
 
 /**
@@ -813,8 +996,20 @@ export function fusePersonDetections({
 
   const primaryPose = primarySlot?.pose ?? null;
   const primaryFace = primarySlot?.face ?? null;
-  const primaryBoxNorm = primaryPose?.box ?? primarySlot?.box ?? null;
+  const primaryPersonBoxNorm = primaryPose?.box ?? primarySlot?.box ?? null;
   const primaryMap = primaryPose?.map ?? {};
+
+  let groupBoxNorm = null;
+  let groupEdgeClipped = false;
+  if (rawPersonCount >= 2) {
+    const groupUnion = computeGroupUnionBox(
+      fgPeople.map((slot) => slot.box),
+      subjectsConfig.groupEdgeClipMargin
+    );
+    groupBoxNorm = groupUnion.groupBoxNorm;
+    groupEdgeClipped = groupUnion.groupEdgeClipped;
+  }
+  const primaryBoxNorm = rawPersonCount >= 2 && groupBoxNorm ? groupBoxNorm : primaryPersonBoxNorm;
 
   return {
     rawPersonCount,
@@ -827,7 +1022,10 @@ export function fusePersonDetections({
     primaryFace,
     primaryMap,
     primaryBoxNorm,
-    primaryCenter: boxCenter(primaryBoxNorm),
+    primaryPersonBoxNorm,
+    groupBoxNorm,
+    groupEdgeClipped,
+    primaryCenter: boxCenter(primaryPersonBoxNorm),
     faceBoxNorm: primaryFace ? primaryFace.box : computeFaceBox(primaryMap, subjectsConfig),
   };
 }
@@ -1268,6 +1466,8 @@ export class SubjectDetector {
     this._cachedFaceMeshList = [];
     this._cachedFaceBlendList = [];
     this._lastScanMs = -Infinity;
+    this._lastFoodScanMs = -Infinity;
+    this._lastLandscapeScanMs = -Infinity;
     this._lastPoseMs = -Infinity;
     this._lastFaceMeshMs = -Infinity;
   }
@@ -1310,15 +1510,19 @@ export class SubjectDetector {
         const fileset = await FilesetResolver.forVisionTasks(this.subjectsConfig.wasmBaseUrl);
         const s = this.subjectsConfig;
 
-        // 1. One-shot person scanner (INT8 EfficientDet-Lite0, CPU/XNNPACK preferred on Safari iOS)
+        // 1. One-shot person + food scanner (INT8 EfficientDet-Lite0, CPU/XNNPACK preferred on Safari iOS)
         if (ObjectDetector && s.personModelUrl) {
+          const allowlist = ['person', ...(Array.isArray(s.foodCategories) ? s.foodCategories : [])];
+          const minScore = Number.isFinite(s.minFoodDetectorConfidence)
+            ? Math.min(s.minPersonDetectorConfidence, s.minFoodDetectorConfidence)
+            : s.minPersonDetectorConfidence;
           const tryPerson = async (delegate) =>
             ObjectDetector.createFromOptions(fileset, {
               baseOptions: { modelAssetPath: s.personModelUrl, delegate },
               runningMode: 'IMAGE',
-              categoryAllowlist: ['person'],
+              categoryAllowlist: allowlist,
               maxResults: s.maxPersonDetections,
-              scoreThreshold: s.minPersonDetectorConfidence,
+              scoreThreshold: minScore,
             });
           const primaryDel = s.personDetectorDelegate || 'CPU';
           try {
@@ -1464,6 +1668,10 @@ export class SubjectDetector {
       rawFaceCount: 0,
       backgroundCount: 0,
       unmatchedFaceCount: 0,
+      foodCount: 0,
+      foodBoxNorm: null,
+      groupEdgeClipped: false,
+      primaryPersonBoxNorm: null,
       lastStage: 'cached',
     };
 
@@ -1485,6 +1693,151 @@ export class SubjectDetector {
       const sourceHeight = imageSource.height || imageSource.videoHeight || 0;
       const aspectRatio = sourceWidth > 0 && sourceHeight > 0 ? sourceWidth / sourceHeight : 1;
 
+      if (mode === 'food') {
+        let lastStage = 'cached';
+        const foodScanDue =
+          Boolean(this.personDetector) &&
+          (Boolean(options?.forceScan) ||
+            this._lastFoodScanMs === -Infinity ||
+            safeTs - this._lastFoodScanMs >= s.foodScanIntervalMs);
+
+        if (foodScanDue) {
+          const pRes = this.personDetector.detect(imageSource);
+          this._cachedPersonDetections = Array.isArray(pRes?.detections) ? pRes.detections : [];
+          this._cachedFaceDetections = [];
+          this._cachedPoseList = [];
+          this._cachedFaceMeshList = [];
+          this._cachedFaceBlendList = [];
+          this._lastFoodScanMs = safeTs;
+          this._lastScanMs = -Infinity;
+          this._lastLandscapeScanMs = -Infinity;
+          lastStage = 'food_scan';
+        }
+
+        const foodResult = extractFoodDetections(
+          this._cachedPersonDetections,
+          sourceWidth,
+          sourceHeight,
+          s
+        );
+        const fused = fusePersonDetections({
+          personDetections: this._cachedPersonDetections,
+          poseList: [],
+          faceMeshList: [],
+          faceBlendList: [],
+          faceDetections: [],
+          sourceWidth,
+          sourceHeight,
+          prevPrimaryCenter: this._prevPrimaryCenter,
+          subjectsConfig: s,
+        });
+        this._prevPrimaryCenter = fused.primaryCenter;
+        this.lastFaceBoxNorm = null;
+
+        const diagnostics = {
+          rawPersonCount: fused.rawPersonCount,
+          rawDetCount: fused.rawDetCount,
+          rawPoseCount: 0,
+          rawFaceCount: 0,
+          backgroundCount: fused.backgroundCount,
+          unmatchedFaceCount: 0,
+          foodCount: foodResult.foodCount,
+          foodBoxNorm: foodResult.foodBoxNorm,
+          groupEdgeClipped: false,
+          primaryPersonBoxNorm: fused.primaryPersonBoxNorm,
+          lastStage,
+        };
+
+        const primaryBoxNorm = foodResult.foodBoxNorm ?? fused.primaryBoxNorm ?? null;
+        if (fused.rawPersonCount === 0 && !primaryBoxNorm) {
+          return { subjects: createEmptySubjects(), faceBoxNorm: null, diagnostics };
+        }
+
+        return {
+          subjects: {
+            ...createEmptySubjects(),
+            personCount: fused.rawPersonCount,
+            primaryBoxNorm,
+          },
+          faceBoxNorm: null,
+          diagnostics,
+        };
+      }
+
+      if (mode === 'landscape') {
+        let lastStage = 'cached';
+        const landscapeScanDue =
+          Boolean(this.personDetector) &&
+          (Boolean(options?.forceScan) ||
+            this._lastLandscapeScanMs === -Infinity ||
+            safeTs - this._lastLandscapeScanMs >= s.landscapePersonScanIntervalMs);
+
+        if (landscapeScanDue) {
+          const pRes = this.personDetector.detect(imageSource);
+          this._cachedPersonDetections = Array.isArray(pRes?.detections) ? pRes.detections : [];
+          this._cachedFaceDetections = [];
+          this._cachedPoseList = [];
+          this._cachedFaceMeshList = [];
+          this._cachedFaceBlendList = [];
+          this._lastLandscapeScanMs = safeTs;
+          this._lastScanMs = -Infinity;
+          this._lastFoodScanMs = -Infinity;
+          lastStage = 'landscape_scan';
+        }
+
+        const fused = fusePersonDetections({
+          personDetections: this._cachedPersonDetections,
+          poseList: [],
+          faceMeshList: [],
+          faceBlendList: [],
+          faceDetections: [],
+          sourceWidth,
+          sourceHeight,
+          prevPrimaryCenter: this._prevPrimaryCenter,
+          subjectsConfig: s,
+        });
+        this._prevPrimaryCenter = fused.primaryCenter;
+        this.lastFaceBoxNorm = null;
+
+        const diagnostics = {
+          rawPersonCount: fused.rawPersonCount,
+          rawDetCount: fused.rawDetCount,
+          rawPoseCount: 0,
+          rawFaceCount: 0,
+          backgroundCount: fused.backgroundCount,
+          unmatchedFaceCount: 0,
+          foodCount: 0,
+          foodBoxNorm: null,
+          groupEdgeClipped: fused.groupEdgeClipped,
+          primaryPersonBoxNorm: fused.primaryPersonBoxNorm,
+          lastStage,
+        };
+
+        if (fused.rawPersonCount === 0) {
+          return { subjects: createEmptySubjects(), faceBoxNorm: null, diagnostics };
+        }
+
+        const frameScale = inferFrameScale({
+          boxNorm: fused.primaryBoxNorm,
+          faceBoxNorm: null,
+          clippedJoints: [],
+          landmarks2D: null,
+          subjectsConfig: s,
+        });
+
+        return {
+          subjects: {
+            ...createEmptySubjects(),
+            personCount: fused.rawPersonCount,
+            primaryBoxNorm: fused.primaryBoxNorm,
+            frameScale,
+            avgVisibility: 0.6,
+          },
+          faceBoxNorm: null,
+          diagnostics,
+        };
+      }
+
       const hasScanner = Boolean(this.personDetector || this.faceDetector);
       const scanDue =
         hasScanner &&
@@ -1492,10 +1845,13 @@ export class SubjectDetector {
           this._lastScanMs === -Infinity ||
           safeTs - this._lastScanMs >= s.personScanIntervalMs);
 
+      const cachedPersonOnlyCount = this._cachedPersonDetections.filter(
+        (d) => d?.categories?.[0]?.categoryName?.toLowerCase() === 'person'
+      ).length;
       const quickCachedFg = hasScanner
-        ? this._cachedPersonDetections.length > 0 || this._cachedFaceDetections.length > 0
+        ? cachedPersonOnlyCount > 0 || this._cachedFaceDetections.length > 0
         : true;
-      const quickFgCount = this._cachedPersonDetections.length || this._cachedFaceDetections.length;
+      const quickFgCount = cachedPersonOnlyCount || this._cachedFaceDetections.length;
 
       let lastStage = 'cached';
 
@@ -1510,9 +1866,14 @@ export class SubjectDetector {
           this._cachedFaceDetections = Array.isArray(fRes?.detections) ? fRes.detections : [];
         }
         this._lastScanMs = safeTs;
+        this._lastFoodScanMs = -Infinity;
+        this._lastLandscapeScanMs = -Infinity;
         lastStage = 'scan';
 
-        if (this._cachedPersonDetections.length === 0 && this._cachedFaceDetections.length === 0) {
+        const freshPersonOnlyCount = this._cachedPersonDetections.filter(
+          (d) => d?.categories?.[0]?.categoryName?.toLowerCase() === 'person'
+        ).length;
+        if (freshPersonOnlyCount === 0 && this._cachedFaceDetections.length === 0) {
           this._cachedPoseList = [];
           this._cachedFaceMeshList = [];
           this._cachedFaceBlendList = [];
@@ -1585,6 +1946,10 @@ export class SubjectDetector {
         rawFaceCount: fused.rawFaceCount,
         backgroundCount: fused.backgroundCount,
         unmatchedFaceCount: fused.unmatchedFaceCount,
+        foodCount: 0,
+        foodBoxNorm: null,
+        groupEdgeClipped: fused.groupEdgeClipped,
+        primaryPersonBoxNorm: fused.primaryPersonBoxNorm,
         lastStage,
       };
 

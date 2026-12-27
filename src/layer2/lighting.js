@@ -44,7 +44,11 @@ function computeStdDev(values, count, mean) {
  * Analyze an RGBA pixel buffer for frame-level, band-level, and optional face lighting metrics.
  *
  * @param {{ width: number, height: number, data: Uint8ClampedArray | Uint8Array | ArrayLike<number> }} imageData
- * @param {{ faceBoxNorm?: { x: number, y: number, w: number, h: number } | null, lightingConfig: Record<string, number> }} options
+ * @param {{
+ *   faceBoxNorm?: { x: number, y: number, w: number, h: number } | null,
+ *   subjectBoxNorm?: { x: number, y: number, w: number, h: number } | null,
+ *   lightingConfig: Record<string, number>
+ * }} options
  * @returns {{
  *   frameMeanLuma: number,
  *   overexposedPct: number,
@@ -63,7 +67,10 @@ function computeStdDev(values, count, mean) {
  *   }
  * }}
  */
-export function analyzeLighting(imageData, { faceBoxNorm = null, lightingConfig } = {}) {
+export function analyzeLighting(
+  imageData,
+  { faceBoxNorm = null, subjectBoxNorm = null, lightingConfig } = {}
+) {
   if (!lightingConfig || typeof lightingConfig !== 'object') {
     throw new TypeError('lightingConfig is required');
   }
@@ -175,6 +182,45 @@ export function analyzeLighting(imageData, { faceBoxNorm = null, lightingConfig 
   const backlitDiff = Math.abs(rawBacklitDiff) < 1e-9 ? 0 : rawBacklitDiff;
   const centerShadowPct = centerCount > 0 ? clamp((centerShadowCount / centerCount) * 100, 0, 100) : 0;
 
+  let bandCenterMeanLuma = centerMeanLuma;
+  let bandCenterShadowPct = centerShadowPct;
+
+  if (
+    subjectBoxNorm &&
+    Number.isFinite(subjectBoxNorm.x) &&
+    Number.isFinite(subjectBoxNorm.y) &&
+    Number.isFinite(subjectBoxNorm.w) &&
+    Number.isFinite(subjectBoxNorm.h) &&
+    subjectBoxNorm.w > 0 &&
+    subjectBoxNorm.h > 0
+  ) {
+    const sx0 = clamp(Math.floor(subjectBoxNorm.x * width), 0, width);
+    const sy0 = clamp(Math.floor(subjectBoxNorm.y * height), 0, height);
+    const sx1 = clamp(Math.ceil((subjectBoxNorm.x + subjectBoxNorm.w) * width), 0, width);
+    const sy1 = clamp(Math.ceil((subjectBoxNorm.y + subjectBoxNorm.h) * height), 0, height);
+
+    if (sx1 > sx0 && sy1 > sy0) {
+      let sCount = 0;
+      let sSum = 0;
+      let sShadowCount = 0;
+
+      for (let y = sy0; y < sy1; y += 1) {
+        const rowOffset = y * width;
+        for (let x = sx0; x < sx1; x += 1) {
+          const luma = lumaBuf[rowOffset + x];
+          sSum += luma;
+          if (luma <= shadowLumaThreshold) sShadowCount += 1;
+          sCount += 1;
+        }
+      }
+
+      if (sCount > 0) {
+        bandCenterMeanLuma = clamp(sSum / sCount, 0, 255);
+        bandCenterShadowPct = clamp((sShadowCount / sCount) * 100, 0, 100);
+      }
+    }
+  }
+
   const topMeanLuma = topCount > 0 ? clamp(topSum / topCount, 0, 255) : frameMeanLuma;
   const middleMeanLuma = midCount > 0 ? clamp(midSum / midCount, 0, 255) : frameMeanLuma;
   const bottomMeanLuma = bottomCount > 0 ? clamp(bottomSum / bottomCount, 0, 255) : frameMeanLuma;
@@ -248,8 +294,8 @@ export function analyzeLighting(imageData, { faceBoxNorm = null, lightingConfig 
       middleMeanLuma,
       bottomMeanLuma,
       bottomContrast,
-      centerMeanLuma,
-      centerShadowPct,
+      centerMeanLuma: bandCenterMeanLuma,
+      centerShadowPct: bandCenterShadowPct,
     },
   };
 }

@@ -509,3 +509,223 @@ test('SubjectDetector runs at most ONE staggered AI stage per tick and skips Fac
   assert.equal(poseCalls, 1);
   assert.equal(faceMeshCalls, 0);
 });
+
+import {
+  normalizeDetectorPersonBox,
+  extractFoodDetections,
+  computeGroupUnionBox,
+} from '../src/layer2/subjects.js';
+
+test('normalizeDetectorPersonBox strictly requires categoryName === person', () => {
+  const detMissing = { boundingBox: { originX: 10, originY: 10, width: 100, height: 120 }, categories: [{ score: 0.9 }] };
+  const detBowl = { boundingBox: { originX: 10, originY: 10, width: 100, height: 120 }, categories: [{ categoryName: 'bowl', score: 0.95 }] };
+  const detPizza = { boundingBox: { originX: 10, originY: 10, width: 100, height: 120 }, categories: [{ categoryName: 'pizza', score: 0.92 }] };
+  const detPerson = { boundingBox: { originX: 10, originY: 10, width: 100, height: 120 }, categories: [{ categoryName: 'Person', score: 0.85 }] };
+
+  assert.equal(normalizeDetectorPersonBox(detMissing, 320, 320), null);
+  assert.equal(normalizeDetectorPersonBox(detBowl, 320, 320), null);
+  assert.equal(normalizeDetectorPersonBox(detPizza, 320, 320), null);
+  assert.ok(normalizeDetectorPersonBox(detPerson, 320, 320) !== null);
+});
+
+test('extractFoodDetections filters confidence/area, applies NMS, and clusters nearby dishes around largest dish', () => {
+  const detections = [
+    // Main bowl: x=0.3..0.6, y=0.3..0.6 (area 0.09)
+    { boundingBox: { originX: 96, originY: 96, width: 96, height: 96 }, categories: [{ categoryName: 'bowl', score: 0.85 }] },
+    // Duplicate overlapping bowl (IoU > 0.5, lower score) -> suppressed by NMS
+    { boundingBox: { originX: 100, originY: 100, width: 96, height: 96 }, categories: [{ categoryName: 'bowl', score: 0.65 }] },
+    // Adjacent cup within foodMaxClusterMergeGap (0.08): gapX = 0.04 -> merged into cluster!
+    { boundingBox: { originX: 204.8, originY: 112, width: 48, height: 48 }, categories: [{ categoryName: 'cup', score: 0.72 }] },
+    // Far apple (gapX > 0.08): kept in foodCount/boxes but NOT merged into primary cluster union
+    { boundingBox: { originX: 280, originY: 20, width: 40, height: 44 }, categories: [{ categoryName: 'apple', score: 0.8 }] },
+    // Low confidence pizza -> filtered
+    { boundingBox: { originX: 10, originY: 10, width: 100, height: 100 }, categories: [{ categoryName: 'pizza', score: 0.15 }] },
+    // Tiny fork (area < minFoodBoxArea 0.015) -> filtered
+    { boundingBox: { originX: 120, originY: 220, width: 20, height: 20 }, categories: [{ categoryName: 'fork', score: 0.9 }] },
+    // Person -> ignored by food extractor
+    { boundingBox: { originX: 0, originY: 0, width: 120, height: 250 }, categories: [{ categoryName: 'person', score: 0.95 }] },
+  ];
+
+  const res = extractFoodDetections(detections, 320, 320, config.subjects);
+  assert.equal(res.foodCount, 3);
+  assert.equal(res.boxes.length, 3);
+  // Union of main bowl (0.3..0.6, 0.3..0.6) + adjacent cup (0.64..0.79, 0.35..0.50)
+  assert.ok(Math.abs(res.foodBoxNorm.x - 0.3) < 1e-4);
+  assert.ok(Math.abs(res.foodBoxNorm.y - 0.3) < 1e-4);
+  assert.ok(Math.abs(res.foodBoxNorm.x + res.foodBoxNorm.w - 0.79) < 1e-4);
+  assert.ok(Math.abs(res.foodBoxNorm.y + res.foodBoxNorm.h - 0.6) < 1e-4);
+});
+
+test('computeGroupUnionBox and fusePersonDetections expose groupBoxNorm, groupEdgeClipped, and primaryPersonBoxNorm', () => {
+  const empty = computeGroupUnionBox([], config.subjects.groupEdgeClipMargin);
+  assert.equal(empty.groupBoxNorm, null);
+  assert.equal(empty.groupEdgeClipped, false);
+
+  const safeGroup = computeGroupUnionBox(
+    [
+      { x: 0.2, y: 0.2, w: 0.2, h: 0.5 },
+      { x: 0.5, y: 0.25, w: 0.2, h: 0.5 },
+    ],
+    0.03
+  );
+  assert.equal(safeGroup.groupEdgeClipped, false);
+  assert.ok(Math.abs(safeGroup.groupBoxNorm.x - 0.2) < 1e-6);
+  assert.ok(Math.abs(safeGroup.groupBoxNorm.w - 0.5) < 1e-6);
+
+  const clippedLeft = computeGroupUnionBox(
+    [
+      { x: 0.01, y: 0.2, w: 0.2, h: 0.5 },
+      { x: 0.5, y: 0.25, w: 0.2, h: 0.5 },
+    ],
+    0.03
+  );
+  assert.equal(clippedLeft.groupEdgeClipped, true);
+
+  // fusePersonDetections with 2 people keeps primaryPose/primaryMap/faceBoxNorm on primary slot
+  const personA = POSE_LANDMARK_NAMES.map(() => ({ x: 0.2, y: 0.5, visibility: 0.1 }));
+  const setLm = (name, val) => {
+    const idx = POSE_LANDMARK_NAMES.indexOf(name);
+    if (idx !== -1) personA[idx] = val;
+  };
+  setLm('nose', { x: 0.2, y: 0.2, visibility: 0.95 });
+  setLm('left_eye', { x: 0.22, y: 0.19, visibility: 0.95 });
+  setLm('right_eye', { x: 0.18, y: 0.19, visibility: 0.95 });
+  setLm('left_ear', { x: 0.24, y: 0.2, visibility: 0.95 });
+  setLm('right_ear', { x: 0.16, y: 0.2, visibility: 0.95 });
+  setLm('left_shoulder', { x: 0.27, y: 0.3, visibility: 0.95 });
+  setLm('right_shoulder', { x: 0.13, y: 0.3, visibility: 0.95 });
+  setLm('left_hip', { x: 0.25, y: 0.55, visibility: 0.9 });
+  setLm('right_hip', { x: 0.15, y: 0.55, visibility: 0.9 });
+  setLm('left_ankle', { x: 0.25, y: 0.85, visibility: 0.9 });
+  setLm('right_ankle', { x: 0.15, y: 0.85, visibility: 0.9 });
+  const fused = fusePersonDetections({
+    personDetections: [
+      { boundingBox: { originX: 6, originY: 60, width: 90, height: 220 }, categories: [{ categoryName: 'person', score: 0.92 }] },
+      { boundingBox: { originX: 180, originY: 70, width: 85, height: 210 }, categories: [{ categoryName: 'person', score: 0.88 }] },
+      { boundingBox: { originX: 100, originY: 220, width: 80, height: 60 }, categories: [{ categoryName: 'pizza', score: 0.95 }] },
+    ],
+    poseList: [personA],
+    sourceWidth: 320,
+    sourceHeight: 320,
+    subjectsConfig: config.subjects,
+  });
+
+  assert.equal(fused.rawPersonCount, 2);
+  assert.equal(fused.groupEdgeClipped, true); // x = 6/320 = 0.01875 <= 0.03
+  assert.ok(fused.primaryPersonBoxNorm.w < 0.35);
+  assert.ok(fused.groupBoxNorm.w > 0.75);
+  assert.deepEqual(fused.primaryBoxNorm, fused.groupBoxNorm);
+  assert.ok(fused.primaryMap.nose);
+  assert.ok(fused.faceBoxNorm !== null);
+});
+
+test('SubjectDetector skips Face/Pose/FaceMesh in food & landscape modes and preserves dish box with 0 people', () => {
+  const det = new SubjectDetector(config);
+  let scanCalls = 0;
+  let faceDetCalls = 0;
+  let poseCalls = 0;
+  let faceMeshCalls = 0;
+
+  let currentDetections = [
+    { boundingBox: { originX: 90, originY: 110, width: 120, height: 110 }, categories: [{ categoryName: 'bowl', score: 0.88 }] },
+  ];
+
+  det.status = 'ready';
+  det.personDetector = {
+    detect() {
+      scanCalls += 1;
+      return { detections: currentDetections };
+    },
+  };
+  det.faceDetector = {
+    detect() {
+      faceDetCalls += 1;
+      return { detections: [] };
+    },
+  };
+  det.poseLandmarker = {
+    detectForVideo() {
+      poseCalls += 1;
+      return { landmarks: [] };
+    },
+  };
+  det.faceLandmarker = {
+    detectForVideo() {
+      faceMeshCalls += 1;
+      return { faceLandmarks: [], faceBlendshapes: [] };
+    },
+  };
+
+  const img = { width: 320, height: 320 };
+
+  // Food mode: runs ObjectDetector only at foodScanIntervalMs (400ms), preserves foodBoxNorm with personCount: 0
+  const f0 = det.detectWithFaceBox(img, 1000, { mode: 'food' });
+  assert.equal(f0.diagnostics.lastStage, 'food_scan');
+  assert.equal(f0.subjects.personCount, 0);
+  assert.equal(f0.diagnostics.foodCount, 1);
+  assert.ok(f0.subjects.primaryBoxNorm !== null);
+  assert.deepEqual(f0.subjects.primaryBoxNorm, f0.diagnostics.foodBoxNorm);
+  assert.equal(scanCalls, 1);
+  assert.equal(faceDetCalls, 0);
+  assert.equal(poseCalls, 0);
+  assert.equal(faceMeshCalls, 0);
+
+  // Within foodScanIntervalMs -> cached
+  const f1 = det.detectWithFaceBox(img, 1250, { mode: 'food' });
+  assert.equal(f1.diagnostics.lastStage, 'cached');
+  assert.equal(scanCalls, 1);
+  assert.ok(f1.subjects.primaryBoxNorm !== null);
+
+  // After foodScanIntervalMs -> food_scan again
+  const f2 = det.detectWithFaceBox(img, 1450, { mode: 'food' });
+  assert.equal(f2.diagnostics.lastStage, 'food_scan');
+  assert.equal(scanCalls, 2);
+
+  // Landscape mode: runs ObjectDetector only at landscapePersonScanIntervalMs (1200ms)
+  currentDetections = [
+    { boundingBox: { originX: 80, originY: 100, width: 60, height: 150 }, categories: [{ categoryName: 'person', score: 0.9 }] },
+  ];
+  const l0 = det.detectWithFaceBox(img, 2000, { mode: 'landscape' });
+  assert.equal(l0.diagnostics.lastStage, 'landscape_scan');
+  assert.equal(l0.subjects.personCount, 1);
+  assert.equal(l0.diagnostics.foodCount, 0);
+  assert.equal(scanCalls, 3);
+  assert.equal(faceDetCalls, 0);
+  assert.equal(poseCalls, 0);
+  assert.equal(faceMeshCalls, 0);
+
+  const l1 = det.detectWithFaceBox(img, 2800, { mode: 'landscape' });
+  assert.equal(l1.diagnostics.lastStage, 'cached');
+  assert.equal(scanCalls, 3);
+
+  const l2 = det.detectWithFaceBox(img, 3250, { mode: 'landscape' });
+  assert.equal(l2.diagnostics.lastStage, 'landscape_scan');
+  assert.equal(scanCalls, 4);
+  assert.equal(faceDetCalls, 0);
+  assert.equal(poseCalls, 0);
+  assert.equal(faceMeshCalls, 0);
+
+  // Portrait mode ignores food detections when computing quickFgCount (so FaceLandmarker still runs for 1 person + 1 bowl)
+  currentDetections = [
+    { boundingBox: { originX: 80, originY: 60, width: 120, height: 220 }, categories: [{ categoryName: 'person', score: 0.9 }] },
+    { boundingBox: { originX: 200, originY: 200, width: 80, height: 80 }, categories: [{ categoryName: 'bowl', score: 0.85 }] },
+  ];
+  det.faceDetector = {
+    detect() {
+      faceDetCalls += 1;
+      return {
+        detections: [
+          { boundingBox: { originX: 110, originY: 70, width: 60, height: 60 }, categories: [{ score: 0.9 }] },
+        ],
+      };
+    },
+  };
+  const p0 = det.detectWithFaceBox(img, 4000, { mode: 'portrait' });
+  assert.equal(p0.diagnostics.lastStage, 'scan');
+  assert.equal(p0.subjects.personCount, 1);
+  const p1 = det.detectWithFaceBox(img, 4200, { mode: 'portrait' });
+  assert.equal(p1.diagnostics.lastStage, 'pose');
+  const p2 = det.detectWithFaceBox(img, 4400, { mode: 'portrait' });
+  assert.equal(p2.diagnostics.lastStage, 'face_mesh');
+  assert.equal(faceMeshCalls, 1);
+});

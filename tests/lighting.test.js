@@ -86,3 +86,51 @@ test('analyzeLighting distinguishes blown-out flat face from artistic rim-light 
   assert.equal(rimRes.isFaceBlownOut, false);
   assert.ok(rimRes.faceContrast > config.lighting.faceBlownOutContrastMin);
 });
+
+test('analyzeLighting uses subjectBoxNorm for bands center metrics while preserving backlitDiff', () => {
+  const w = 40;
+  const h = 40;
+  // Bright border (220), bright center (200), dark off-center dish in top-left (30)
+  const img = makeSolidImage(w, h, 220, 220, 220);
+  for (let y = 10; y < 30; y += 1) {
+    for (let x = 10; x < 30; x += 1) {
+      const idx = (y * w + x) * 4;
+      img.data[idx] = 200;
+      img.data[idx + 1] = 200;
+      img.data[idx + 2] = 200;
+    }
+  }
+  const dishBox = { x: 0.0, y: 0.0, w: 0.2, h: 0.2 }; // x: 0..8, y: 0..8
+  for (let y = 0; y < 8; y += 1) {
+    for (let x = 0; x < 8; x += 1) {
+      const idx = (y * w + x) * 4;
+      img.data[idx] = 30;
+      img.data[idx + 1] = 30;
+      img.data[idx + 2] = 30;
+    }
+  }
+
+  const base = analyzeLighting(img, { lightingConfig: config.lighting });
+  assert.ok(Math.abs(base.bands.centerMeanLuma - 200) < 0.5);
+  assert.equal(base.bands.centerShadowPct, 0);
+
+  const withDish = analyzeLighting(img, {
+    subjectBoxNorm: dishBox,
+    lightingConfig: config.lighting,
+  });
+  assert.ok(Math.abs(withDish.bands.centerMeanLuma - 30) < 0.5);
+  assert.equal(withDish.bands.centerShadowPct, 100);
+  // backlitDiff must remain computed from centerMarginRatio center/border split
+  assert.equal(withDish.backlitDiff, base.backlitDiff);
+
+  // Null / zero-area / invalid subjectBoxNorm falls back to exact centerMarginRatio metrics
+  for (const invalid of [null, { x: 0.1, y: 0.1, w: 0, h: 0.2 }, { x: NaN, y: 0, w: 0.2, h: 0.2 }]) {
+    const res = analyzeLighting(img, {
+      subjectBoxNorm: invalid,
+      lightingConfig: config.lighting,
+    });
+    assert.equal(res.bands.centerMeanLuma, base.bands.centerMeanLuma);
+    assert.equal(res.bands.centerShadowPct, base.bands.centerShadowPct);
+    assert.equal(res.backlitDiff, base.backlitDiff);
+  }
+});
