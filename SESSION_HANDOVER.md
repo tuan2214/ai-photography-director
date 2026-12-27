@@ -19,11 +19,13 @@ Tài liệu mẫu thanh cân bằng kiểu Apple (2 video quay màn hình trên 
 
 ---
 
-## 2. Checklist bắt buộc cho Máy B
+## 2. Checklist Máy B (`feat/ui-ux-svg-and-training`)
 
-1. **Ghép lớp UI vào lõi sau khi Máy A mở PR:** Pull nhánh `feat/core-camera-and-algorithms`, cắm `src/layer5/*` và `src/layer6/*` vào `createDirectorCore()` trong `src/main.js`, rồi test trực tiếp bằng webcam laptop và iPhone thật.
-2. **Tạo icon PWA chuẩn PNG (`192×192`, `512×512`):** Thêm vào `public/`, cập nhật `public/manifest.webmanifest` và thẻ `apple-touch-icon` trong `index.html` (Safari iPhone hiển thị icon màn hình chính chuẩn hơn SVG).
-3. **Chép lời video bằng Whisper trên laptop (Mục 4.3):** Chạy Whisper cục bộ cho 5–10 video dạy chụp ảnh (ưu tiên nhánh Người) để lấy dữ liệu nạp bổ sung vào `public/rules/video-rules.json` (Máy A chỉ dựng khung mẫu ban đầu).
+1. **[x] Ghép lớp UI Tầng 5 & Tầng 6 vào `createDirectorCore()` trong `src/main.js`:** Đã tích hợp `poseSvgLoader.js`, `canvasRenderer.js` (lưới 1/3 + thanh cân bằng Apple + Double-Stroke 2D không chữ), `controls.js`, `sessionLogger.js`, `blindTestModal.js`.
+2. **[x] Tạo 8 SVG dáng tự thân kiểu Huawei + `public/poses.config.json`:** Đạt chuẩn `viewBox="0 0 1000 1000"`, `<10KB`, không `<text>`/`<image>`, đủ 5 ID `#seg-head`, `#seg-torso`, `#seg-left-arm`, `#seg-right-arm`, `#seg-legs`.
+3. **[x] Tạo icon PWA chuẩn PNG (`192×192`, `512×512`):** Đã xuất `public/icon-192.png` & `public/icon-512.png`, cập nhật `public/manifest.webmanifest`, `index.html` (`apple-touch-icon`) và `public/sw.js` (`ai-photo-director-v2`).
+4. **[x] Dựng khung `training/` (Whisper + CLIP/Colab + `merge_video_rules.mjs`)** & **chờ người dùng cung cấp 5–10 video dạy chụp ảnh (ưu tiên nhánh Người) + cài `faster-whisper`/`ffmpeg`** để chép lời thật nạp vào `public/rules/video-rules.json`.
+5. **[ ] Kiểm thử thực tế trên webcam laptop & iPhone Safari:** Xem hướng dẫn chạy `npm run dev` / deploy preview trước khi mở/merge PR (Human-in-the-loop Mục 13.1).
 
 ---
 

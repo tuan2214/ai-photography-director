@@ -36,13 +36,14 @@ Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography
 | Điểm vào mỏng | `src/main.js` | **Đã xong** | Giữ UI Tầng 1 + thanh cân bằng Apple + nút đổi Mode/Dáng & debug `Det/F/Bg` + `PoseMetrics` |
 | Unit Tests | `tests/*.test.js` (`npm test`) | **Đã xong** | 9 bộ test (60/60 pass) dùng sẵn `node --test` (0 dependency ngoài) |
 
-## 3. Phạm vi Máy B — Đang chờ thực hiện
+## 3. Phạm vi Máy B — Đã xong khung UI/UX, SVG, PWA Icons, Layer 6 & Training (`feat/ui-ux-svg-and-training`)
 
-| Hạng mục | Tệp dự kiến | Trạng thái | Ghi chú |
+| Hạng mục | Tệp chính | Trạng thái | Ghi chú |
 | --- | --- | --- | --- |
-| Tầng 5 UI/UX & Double-Stroke Canvas | `src/layer5/*`, `src/style.css` | **Chờ Máy B** | Gắn vào `createDirectorCore()` |
-| 8 SVG dáng mẫu kiểu Huawei | `public/assets/poses/*.svg`, `public/poses.config.json` | **Chờ Máy B** | Theo Mục 14.5a & 14.6 |
-| Tầng 6 Blind Test & Session Logger | `src/layer6/*` | **Chờ Máy B** | Dùng `core.capture()` & hook `scorerFn` cho ONNX |
-| Icon PWA chuẩn PNG | `public/icon-192.png`, `public/icon-512.png` | **Chờ Máy B** | Cập nhật `manifest.webmanifest` & `index.html` |
-| Chép lời video bằng Whisper | `public/rules/video-rules.json` | **Chờ Máy B** | Chép 5–10 video (ưu tiên nhánh Người) |
-| Kiểm thử thiết bị thật | Webcam laptop, iPhone Safari, Action Cam USB-C | **Chờ Máy B** | Xác nhận trước khi merge vào `main` |
+| Tầng 5 UI/UX & Double-Stroke Canvas | `public/ui.config.json`, `src/layer5/{poseSvgLoader,canvasRenderer,controls}.js`, `src/style.css` | **Đã xong** | Gắn vào `createDirectorCore()` trong `src/main.js`; vẽ lưới 1/3, thanh Apple, Double-Stroke 2D không chữ |
+| 8 SVG dáng mẫu kiểu Huawei | `public/assets/poses/*.svg`, `public/poses.config.json` | **Đã xong** | Đúng chuẩn Mục 14.5a & 14.6 (`viewBox="0 0 1000 1000"`, `<10KB`, đủ 5 ID `#seg-*`) |
+| Tầng 6 Blind Test & Session Logger | `src/layer6/{sessionLogger,blindTestModal,onnxScorerAdapter}.js` | **Đã xong** | Chụp cặp đối chứng, trộn ngẫu nhiên A/B, chấm mù & xuất JSON train/test + adapter ONNX |
+| Icon PWA chuẩn PNG | `public/icon-192.png`, `public/icon-512.png` | **Đã xong** | Cập nhật `manifest.webmanifest`, `apple-touch-icon` trong `index.html`, precache trong `public/sw.js` (`v2`) |
+| Khung Training & Whisper | `training/{README.md,transcribe_whisper.py,extract_rules_prompt.md,merge_video_rules.mjs,clip_lighting_colab.py}` | **Đã xong khung** | Chờ cài `faster-whisper`/`ffmpeg` và 5–10 video thật để chạy Mục 4.3 nạp vào `public/rules/video-rules.json` |
+| Unit Tests Máy B | `tests/{poses,layer5,layer6}.test.js` | **Đã xong** | Kiểm tra 8 SVG, `poses.config.json`, Double-Stroke không chữ, Blind Test & PNG icons |
+| Kiểm thử thiết bị thật | Webcam laptop, iPhone Safari, Action Cam USB-C | **Chờ nghiệm thu** | Người dùng tự kiểm tra trước khi merge PR (Human-in-the-loop Mục 13.1) |

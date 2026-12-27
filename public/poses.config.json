@@ -1,0 +1,156 @@
+{
+  "version": "0.4.0",
+  "poses": [
+    {
+      "id": "portrait_half_stand_45",
+      "svgFile": "/assets/poses/portrait_half_stand_45.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": ["rear", "front_tripod"],
+        "frameScale": ["half_body"],
+        "cameraAngleGroup": ["eye", "low"],
+        "postureBase": ["standing"]
+      },
+      "scaleAxis": "shoulder_width",
+      "anchorNorm": { "x": 0.5, "y": 0.42 },
+      "segments": [
+        { "id": "seg-torso", "priority": 1, "rule": "shoulder_yaw_deg", "range": [15, 38] },
+        { "id": "seg-left-arm", "priority": 2, "rule": "left_elbow_angle", "range": [105, 155] },
+        { "id": "seg-right-arm", "priority": 3, "rule": "right_arm_raise_deg", "range": [12, 42] },
+        { "id": "seg-head", "priority": 4, "rule": "head_tilt_deg", "range": [-12, 12] }
+      ]
+    },
+    {
+      "id": "portrait_half_stand_relaxed",
+      "svgFile": "/assets/poses/portrait_half_stand_relaxed.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": ["rear", "front_tripod"],
+        "frameScale": ["half_body"],
+        "cameraAngleGroup": ["eye", "high"],
+        "postureBase": ["standing"]
+      },
+      "scaleAxis": "shoulder_width",
+      "anchorNorm": { "x": 0.5, "y": 0.42 },
+      "segments": [
+        { "id": "seg-torso", "priority": 1, "rule": "shoulder_yaw_deg", "range": [12, 32] },
+        { "id": "seg-right-arm", "priority": 2, "rule": "right_elbow_angle", "range": [85, 135] },
+        { "id": "seg-left-arm", "priority": 3, "rule": "left_arm_raise_deg", "range": [10, 38] },
+        { "id": "seg-head", "priority": 4, "rule": "head_tilt_deg", "range": [-14, 14] }
+      ]
+    },
+    {
+      "id": "portrait_full_stand_natural",
+      "svgFile": "/assets/poses/portrait_full_stand_natural.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": ["rear", "front_tripod"],
+        "frameScale": ["full_body"],
+        "cameraAngleGroup": ["eye", "low"],
+        "postureBase": ["standing"]
+      },
+      "scaleAxis": "body_height",
+      "anchorNorm": { "x": 0.5, "y": 0.5 },
+      "segments": [
+        { "id": "seg-torso", "priority": 1, "rule": "shoulder_yaw_deg", "range": [14, 38] },
+        { "id": "seg-legs", "priority": 2, "rule": "stance_width_ratio", "range": [0.55, 1.35] },
+        { "id": "seg-left-arm", "priority": 3, "rule": "left_elbow_angle", "range": [110, 160] },
+        { "id": "seg-right-arm", "priority": 4, "rule": "right_arm_raise_deg", "range": [10, 40] },
+        { "id": "seg-head", "priority": 5, "rule": "head_tilt_deg", "range": [-12, 12] }
+      ]
+    },
+    {
+      "id": "portrait_full_stand_stride",
+      "svgFile": "/assets/poses/portrait_full_stand_stride.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": ["rear", "front_tripod"],
+        "frameScale": ["full_body"],
+        "cameraAngleGroup": ["eye", "low"],
+        "postureBase": ["standing"]
+      },
+      "scaleAxis": "body_height",
+      "anchorNorm": { "x": 0.5, "y": 0.5 },
+      "segments": [
+        { "id": "seg-torso", "priority": 1, "rule": "torso_lean_deg", "range": [-10, 10] },
+        { "id": "seg-legs", "priority": 2, "rule": "hip_shift_ratio", "range": [0.06, 0.28] },
+        { "id": "seg-right-arm", "priority": 3, "rule": "right_elbow_angle", "range": [100, 155] },
+        { "id": "seg-head", "priority": 4, "rule": "head_tilt_deg", "range": [-10, 10] }
+      ]
+    },
+    {
+      "id": "portrait_half_sit_natural",
+      "svgFile": "/assets/poses/portrait_half_sit_natural.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": ["rear", "front_tripod"],
+        "frameScale": ["half_body"],
+        "cameraAngleGroup": ["eye", "high"],
+        "postureBase": ["sitting"]
+      },
+      "scaleAxis": "shoulder_width",
+      "anchorNorm": { "x": 0.5, "y": 0.44 },
+      "segments": [
+        { "id": "seg-torso", "priority": 1, "rule": "shoulder_yaw_deg", "range": [12, 36] },
+        { "id": "seg-left-arm", "priority": 2, "rule": "left_elbow_angle", "range": [85, 140] },
+        { "id": "seg-right-arm", "priority": 3, "rule": "right_elbow_angle", "range": [85, 140] },
+        { "id": "seg-head", "priority": 4, "rule": "head_tilt_deg", "range": [-12, 12] }
+      ]
+    },
+    {
+      "id": "portrait_full_sit_relaxed",
+      "svgFile": "/assets/poses/portrait_full_sit_relaxed.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": ["rear", "front_tripod"],
+        "frameScale": ["full_body"],
+        "cameraAngleGroup": ["eye", "high"],
+        "postureBase": ["sitting"]
+      },
+      "scaleAxis": "body_height",
+      "anchorNorm": { "x": 0.5, "y": 0.5 },
+      "segments": [
+        { "id": "seg-torso", "priority": 1, "rule": "torso_lean_deg", "range": [-12, 12] },
+        { "id": "seg-legs", "priority": 2, "rule": "left_knee_angle", "range": [75, 135] },
+        { "id": "seg-left-arm", "priority": 3, "rule": "left_elbow_angle", "range": [90, 145] },
+        { "id": "seg-head", "priority": 4, "rule": "head_tilt_deg", "range": [-12, 12] }
+      ]
+    },
+    {
+      "id": "selfie_front_handheld_natural",
+      "svgFile": "/assets/poses/selfie_front_handheld_natural.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": ["front_handheld"],
+        "frameScale": ["close_up", "half_body"],
+        "cameraAngleGroup": ["eye", "high", "low"],
+        "postureBase": ["standing", "sitting"]
+      },
+      "scaleAxis": "shoulder_width",
+      "anchorNorm": { "x": 0.5, "y": 0.42 },
+      "segments": [
+        { "id": "seg-head", "priority": 1, "rule": "head_tilt_deg", "range": [-14, 14] },
+        { "id": "seg-torso", "priority": 2, "rule": "shoulder_yaw_deg", "range": [10, 35] }
+      ]
+    },
+    {
+      "id": "selfie_front_tripod_confident",
+      "svgFile": "/assets/poses/selfie_front_tripod_confident.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": ["front_tripod", "rear"],
+        "frameScale": ["close_up", "half_body"],
+        "cameraAngleGroup": ["eye", "high", "low"],
+        "postureBase": ["standing", "sitting"]
+      },
+      "scaleAxis": "shoulder_width",
+      "anchorNorm": { "x": 0.5, "y": 0.42 },
+      "segments": [
+        { "id": "seg-head", "priority": 1, "rule": "head_tilt_deg", "range": [-10, 10] },
+        { "id": "seg-torso", "priority": 2, "rule": "shoulder_yaw_deg", "range": [14, 36] },
+        { "id": "seg-left-arm", "priority": 3, "rule": "left_elbow_angle", "range": [95, 150] },
+        { "id": "seg-right-arm", "priority": 4, "rule": "right_arm_raise_deg", "range": [10, 42] }
+      ]
+    }
+  ]
+}

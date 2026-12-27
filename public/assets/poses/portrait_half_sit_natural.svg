@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+  <path id="seg-head" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" d="M 468 336 C 430 322 412 276 420 232 C 428 182 464 150 510 152 C 556 154 586 190 588 240 C 590 282 570 324 540 340 C 516 352 488 350 468 336" />
+  <path id="seg-torso" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" d="M 468 336 C 458 364 426 382 372 400 M 540 340 C 552 368 584 384 630 402 M 384 624 C 392 658 408 688 432 714 M 618 620 C 608 656 592 686 570 714" />
+  <path id="seg-right-arm" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" d="M 372 400 C 314 428 278 492 292 560 C 304 618 350 656 416 668 C 446 672 460 650 448 630 C 434 614 406 616 384 624" />
+  <path id="seg-left-arm" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" d="M 630 402 C 686 432 718 496 704 562 C 692 618 648 654 584 666 C 556 670 542 648 554 628 C 568 612 596 614 618 620" />
+  <path id="seg-legs" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" d="M 432 714 C 384 752 356 802 358 854 C 360 886 392 894 426 894 M 570 714 C 618 750 648 800 644 852 C 642 886 608 894 574 894" />
+</svg>

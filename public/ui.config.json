@@ -1,0 +1,72 @@
+{
+  "version": "0.4.0",
+  "grid": {
+    "strokeStyle": "rgba(255, 255, 255, 0.28)",
+    "shadowStyle": "rgba(0, 0, 0, 0.25)",
+    "lineWidth": 1,
+    "shadowExtraWidth": 1
+  },
+  "levelBar": {
+    "centerHalfRatio": 0.12,
+    "tickGapRatio": 0.16,
+    "tickLenRatio": 0.055,
+    "lockedColor": "#22c55e",
+    "lockedShadowColor": "rgba(34, 197, 94, 0.55)",
+    "lockedShadowBlur": 8,
+    "lockedLineWidth": 2.5,
+    "tickColor": "rgba(255, 255, 255, 0.65)",
+    "tickLineWidth": 1.5,
+    "barColor": "rgba(255, 255, 255, 0.92)",
+    "barLineWidth": 2
+  },
+  "readyBorder": {
+    "color": "rgba(34, 197, 94, 0.85)",
+    "lineWidth": 3,
+    "cornerLenRatio": 0.075,
+    "insetPx": 10
+  },
+  "arrows": {
+    "color": "rgba(255, 255, 255, 0.92)",
+    "shadowColor": "rgba(0, 0, 0, 0.45)",
+    "lineWidth": 3,
+    "shadowExtraPx": 2.5,
+    "sizeRatio": 0.045,
+    "marginRatio": 0.14
+  },
+  "poseOverlay": {
+    "shadowColor": "rgba(0, 0, 0, 0.45)",
+    "shadowExtraPx": 2.5,
+    "baseLineWidthPx": 3.0,
+    "activeLineWidthPx": 4.2,
+    "lockedLineWidthPx": 3.4,
+    "idleColor": "rgba(255, 255, 255, 0.58)",
+    "idleAlpha": 0.85,
+    "activeColor": "#7dd3fc",
+    "activeGlowColor": "rgba(125, 211, 252, 0.72)",
+    "activeGlowBlur": 10,
+    "lockedColor": "rgba(240, 253, 244, 0.94)",
+    "lockedAlpha": 0.95,
+    "lockedGlowBlur": 4,
+    "lockedGlowColor": "rgba(255, 255, 255, 0.35)",
+    "poseLockedColor": "#4ade80",
+    "poseLockedAlphaMin": 0.92,
+    "poseLockedFlashExtraPx": 1.4,
+    "poseLockedGlowColor": "rgba(74, 222, 128, 0.7)",
+    "poseLockedGlowBlur": 12,
+    "poseLockedGlowMinFactor": 0.45,
+    "pulseSpeedRadPerMs": 0.006,
+    "pulseMinAlpha": 0.62,
+    "pulseMaxAlpha": 1.0,
+    "dashLengthPx": 18,
+    "dashGapPx": 8,
+    "dashFlowPxPerMs": 0.045,
+    "lockFlashDurationMs": 450,
+    "swipeMinDxPx": 48,
+    "swipeMaxDyRatio": 0.75
+  },
+  "blindTest": {
+    "targetPairs": 200,
+    "storageKey": "ai_photo_director_layer6_v1",
+    "defaultTestRatio": 0.2
+  }
+}

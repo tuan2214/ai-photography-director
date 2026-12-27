@@ -1,5 +1,24 @@
-const CACHE_NAME = 'ai-photo-director-v1';
-const APP_SHELL = ['/', '/index.html', '/config.json', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'ai-photo-director-v2';
+const APP_SHELL = [
+  '/',
+  '/index.html',
+  '/config.json',
+  '/ui.config.json',
+  '/poses.config.json',
+  '/rules/video-rules.json',
+  '/manifest.webmanifest',
+  '/icon.svg',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/assets/poses/portrait_half_stand_45.svg',
+  '/assets/poses/portrait_half_stand_relaxed.svg',
+  '/assets/poses/portrait_full_stand_natural.svg',
+  '/assets/poses/portrait_full_stand_stride.svg',
+  '/assets/poses/portrait_half_sit_natural.svg',
+  '/assets/poses/portrait_full_sit_relaxed.svg',
+  '/assets/poses/selfie_front_handheld_natural.svg',
+  '/assets/poses/selfie_front_tripod_confident.svg',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

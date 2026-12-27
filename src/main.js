@@ -1,387 +1,289 @@
-// Machine A core entry: keeps existing minimal Layer 1 UI/CSS and Apple-style horizon level,
-// wired cleanly through `createDirectorCore()` so Machine B can plug in Layers 5 & 6.
+// Machine B entry: plugs Layer 5 (UI/Canvas + Huawei Double-Stroke SVG) and Layer 6 (Blind Test)
+// cleanly into Machine A's `createDirectorCore()` without modifying `src/layer1..4` or `src/core`.
 import './style.css';
 import { createDirectorCore } from './core/createDirectorCore.js';
+import { createPoseSvgStore } from './layer5/poseSvgLoader.js';
+import { DEFAULT_UI_CONFIG, createCanvasRenderer } from './layer5/canvasRenderer.js';
+import { createControlsUI } from './layer5/controls.js';
+import { createSessionLogger } from './layer6/sessionLogger.js';
+import { createBlindTestModal } from './layer6/blindTestModal.js';
 
-const app = document.querySelector('#app');
-app.innerHTML = `
-  <main id="start-screen" class="start-screen">
-    <h1 class="title">AI Photography Director</h1>
-    <button id="start-btn" class="start-btn" type="button">Bắt đầu</button>
-    <div id="status" class="status" aria-live="polite"></div>
-  </main>
-
-  <section id="camera-stage" class="camera-stage" hidden>
-    <div id="viewport-frame" class="viewport-frame">
-      <video id="camera-video" class="camera-video" autoplay playsinline muted></video>
-      <canvas id="overlay-canvas" class="overlay-canvas"></canvas>
-    </div>
-
-    <aside id="debug-panel" class="debug-panel" aria-live="polite">Đang đọc thông số...</aside>
-
-    <button id="update-banner" class="update-banner" type="button" hidden>
-      Có bản mới, bấm để tải
-    </button>
-
-    <div style="position:absolute;right:max(14px,env(safe-area-inset-right));bottom:max(88px,calc(env(safe-area-inset-bottom) + 74px));display:flex;gap:6px;z-index:5;">
-      <button id="mode-btn" class="control-btn" type="button">Chung</button>
-      <button id="pose-btn" class="control-btn" type="button" hidden>Dáng</button>
-    </div>
-
-    <div class="controls-bar">
-      <div id="ratio-group" class="ratio-group" role="group" aria-label="Tỉ lệ khung hình"></div>
-      <button id="capture-btn" class="capture-btn" type="button" aria-label="Chụp ảnh"></button>
-      <div class="action-group">
-        <button id="zoom-btn" class="control-btn" type="button">1×</button>
-        <button id="flip-btn" class="control-btn" type="button">Lật cam</button>
-      </div>
-    </div>
-  </section>
-`;
-
-const startScreen = document.querySelector('#start-screen');
-const startBtn = document.querySelector('#start-btn');
-const statusEl = document.querySelector('#status');
-const cameraStage = document.querySelector('#camera-stage');
-const viewportFrame = document.querySelector('#viewport-frame');
-const videoEl = document.querySelector('#camera-video');
-const canvasEl = document.querySelector('#overlay-canvas');
-const ctx = canvasEl.getContext('2d');
-const debugPanel = document.querySelector('#debug-panel');
-const ratioGroup = document.querySelector('#ratio-group');
-const captureBtn = document.querySelector('#capture-btn');
-const updateBanner = document.querySelector('#update-banner');
-const modeBtn = document.querySelector('#mode-btn');
-const poseBtn = document.querySelector('#pose-btn');
-const zoomBtn = document.querySelector('#zoom-btn');
-const flipBtn = document.querySelector('#flip-btn');
-
-let lastCaptureNote = '';
-let lastErrorNote = '';
-
-function setStatus(lines) {
-  statusEl.innerHTML = lines.map((line) => `<p>${escapeHtml(line)}</p>`).join('');
+async function loadOptionalUiConfig(url = '/ui.config.json') {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return DEFAULT_UI_CONFIG;
+    return await res.json();
+  } catch {
+    return DEFAULT_UI_CONFIG;
+  }
 }
 
-function resizeOverlayCanvas() {
-  const rect = viewportFrame.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-  canvasEl.width = Math.round(rect.width * dpr);
-  canvasEl.height = Math.round(rect.height * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+const uiState = {
+  showGrid: true,
+  guidanceHidden: false,
+  showDebug: false,
+};
+const notes = {
+  lastCaptureNote: '',
+  lastErrorNote: '',
+};
+
+let uiConfig = DEFAULT_UI_CONFIG;
+let availableDevices = [];
+
+const poseSvgStore = createPoseSvgStore({ posesConfigUrl: '/poses.config.json' });
+const ui = createControlsUI({
+  rootEl: document.querySelector('#app'),
+  uiConfig,
+});
+const { el } = ui;
+
+const renderer = createCanvasRenderer({
+  canvasEl: el.canvasEl,
+  uiConfig,
+  poseSvgStore,
+});
+
+const sessionLogger = createSessionLogger({
+  storageKey: uiConfig.blindTest.storageKey,
+  targetPairs: uiConfig.blindTest.targetPairs,
+});
+
+const core = createDirectorCore({
+  videoEl: el.videoEl,
+  viewportFrameEl: el.viewportFrame,
+  configUrl: '/config.json',
+  posesConfigUrl: '/poses.config.json',
+  rulesUrl: '/rules/video-rules.json',
+  onRenderFrame: (frame) => {
+    if (el.cameraStage.hidden) return;
+    renderer.render({
+      timestamp: frame.timestamp,
+      imuState: frame.imuState,
+      perception: frame.perception,
+      evaluation: frame.evaluation,
+      poseFeedback: frame.poseFeedback,
+      config: core.getConfig(),
+      options: {
+        showGrid: uiState.showGrid,
+        guidanceHidden: uiState.guidanceHidden,
+      },
+    });
+  },
+  onUpdate: (snapshot) => {
+    if (!el.cameraStage.hidden) {
+      sessionLogger.recordTelemetry(snapshot);
+      ui.updateFromSnapshot(snapshot, core, uiState, notes);
+    }
+  },
+  onError: (err, context) => {
+    if (context !== 'camera_start') {
+      notes.lastErrorNote = err?.message || err?.name || String(err);
+    }
+  },
+});
+
+const blindTestModal = createBlindTestModal({
+  core,
+  sessionLogger,
+  onCaptureCleanBaseline: async () => {
+    const prevHidden = uiState.guidanceHidden;
+    uiState.guidanceHidden = true;
+    ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
+    try {
+      return await core.capture();
+    } finally {
+      uiState.guidanceHidden = prevHidden;
+      ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
+    }
+  },
+});
+
+function resizeCanvas() {
+  const rect = el.viewportFrame.getBoundingClientRect();
+  renderer.resize(rect.width, rect.height, window.devicePixelRatio || 1);
 }
 
-function drawHorizon(imuState) {
-  const config = core.getConfig();
-  const width = canvasEl.clientWidth;
-  const height = canvasEl.clientHeight;
-  if (!width || !height || !imuState?.hasImu || !config) {
-    ctx.clearRect(0, 0, width || 0, height || 0);
-    return;
+async function refreshCameraDevices() {
+  try {
+    availableDevices = await core.listCameraDevices();
+  } catch {
+    availableDevices = [];
   }
-
-  ctx.clearRect(0, 0, width, height);
-
-  const { fadeStartDeg, hideDeg } = config.horizon;
-  const smoothRoll = imuState.smoothRollDeg;
-  const absRoll = Math.abs(smoothRoll);
-  if (absRoll >= hideDeg) return;
-
-  let opacity = 1;
-  if (absRoll > fadeStartDeg) {
-    opacity = 1 - (absRoll - fadeStartDeg) / (hideDeg - fadeStartDeg);
-  }
-
-  const cx = width / 2;
-  const cy = height / 2;
-  const baseUnit = Math.min(width, height);
-  const centerHalf = baseUnit * 0.12;
-  const tickGap = baseUnit * 0.16;
-  const tickLen = baseUnit * 0.055;
-
-  ctx.save();
-  ctx.globalAlpha = opacity;
-  ctx.lineCap = 'round';
-
-  if (imuState.isLevelLocked) {
-    const totalHalf = tickGap + tickLen;
-    ctx.shadowColor = 'rgba(34, 197, 94, 0.55)';
-    ctx.shadowBlur = 8;
-    ctx.strokeStyle = '#22c55e';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.moveTo(cx - totalHalf, cy);
-    ctx.lineTo(cx + totalHalf, cy);
-    ctx.stroke();
-  } else {
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(cx - tickGap - tickLen, cy);
-    ctx.lineTo(cx - tickGap, cy);
-    ctx.moveTo(cx + tickGap, cy);
-    ctx.lineTo(cx + tickGap + tickLen, cy);
-    ctx.stroke();
-
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate((-smoothRoll * Math.PI) / 180);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(-centerHalf, 0);
-    ctx.lineTo(centerHalf, 0);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  ctx.restore();
+  el.sourceBtn.hidden = availableDevices.length <= 2;
 }
 
 function renderRatioButtons(activeRatioId) {
   const config = core.getConfig();
   if (!config) return;
-  ratioGroup.innerHTML = '';
-  for (const item of config.aspectRatios) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `control-btn ratio-btn${item.id === activeRatioId ? ' is-active' : ''}`;
-    btn.textContent = item.label;
-    btn.addEventListener('click', () => {
-      core.setAspectRatio(item.id);
-      resizeOverlayCanvas();
-      renderRatioButtons(item.id);
-    });
-    ratioGroup.appendChild(btn);
-  }
+  ui.renderRatioButtons(config.aspectRatios, activeRatioId, (ratioId) => {
+    core.setAspectRatio(ratioId);
+    resizeCanvas();
+    renderRatioButtons(ratioId);
+  });
 }
 
-function updateZoomButton(zoomFactor) {
-  zoomBtn.textContent = `${zoomFactor || 1}×`;
-}
-
-function escapeHtml(text) {
-  return String(text)
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function fmtOptDeg(value) {
-  return Number.isFinite(value) ? `${value.toFixed(0)}°` : '—';
-}
-
-function updateDebugPanel(snapshot) {
-  if (!snapshot) return;
-  const config = core.getConfig();
-  const { perception, evaluation, poseFeedback, poseMetrics, metrics, state } = snapshot;
-  const cam = state.cameraState;
-  const imu = state.imuState;
-
-  if (cam) {
-    updateZoomButton(cam.zoomFactor);
-  }
-  const modes = core.getAvailableModes();
-  const currentModeObj = modes.find((m) => m.id === state.mode);
-  modeBtn.textContent = currentModeObj ? currentModeObj.label : state.mode;
-  poseBtn.hidden = state.mode !== 'portrait';
-  poseBtn.classList.toggle('is-active', Boolean(state.poseEnabled));
-  poseBtn.textContent = state.poseEnabled ? 'Dáng: Bật' : 'Dáng: Tắt';
-
-  const videoRes =
-    cam?.videoWidth && cam?.videoHeight ? `${cam.videoWidth} × ${cam.videoHeight}` : '—';
-  const fps = cam?.trackFps ? `${Math.round(cam.trackFps)} fps` : '—';
-  const maxCaps =
-    cam?.capsMaxWidth && cam?.capsMaxHeight
-      ? `${cam.capsMaxWidth} × ${cam.capsMaxHeight}`
-      : 'N/A';
-
-  const imuLine = imu?.hasImu
-    ? `IMU Roll: <strong>${imu.smoothRollDeg.toFixed(1)}°</strong> ${imu.isLevelLocked ? '(Đạt ✓)' : '(Nghiêng)'} | Pitch: ${imu.pitchDeg.toFixed(1)}° (${imu.cameraAngleGroup}) | Shake: ${imu.shakeScore.toFixed(2)}`
-    : 'IMU: chưa có dữ liệu';
-
-  const targetHz = config ? Math.round(1000 / config.loop.analysisIntervalMs) : 5;
-  const perfLine = `Vẽ: <strong>${metrics.renderFps} FPS</strong> | Phân tích: ${metrics.lastAnalysisMs.toFixed(1)} ms (${targetHz} Hz, #${metrics.analysisCount})`;
-
-  const lines = [
-    `<div>Cam: <strong>${escapeHtml(cam?.cameraFacing ?? '—')}</strong> | mirrorX: ${cam?.isMirrored ?? false} | resetSeq: #${cam?.cameraResetSeq ?? 0}</div>`,
-    `<div>Tỉ lệ: <strong>${escapeHtml(cam?.aspectRatio ?? '—')}</strong> | Zoom: ${cam?.zoomFactor ?? 1}× (${escapeHtml(cam?.zoomMode ?? 'css')})</div>`,
-    `<div>Res: <strong>${videoRes}</strong> (${fps}) | Max: ${maxCaps}</div>`,
-    `<div>${imuLine}</div>`,
-    `<div>${perfLine}</div>`,
-  ];
-
-  if (perception) {
-    const l = perception.lighting;
-    const g = perception.geometry;
-    const s = perception.subjects;
-    const diag = state.subjectDiagnostics;
-    const crowdTag = diag?.isCrowd ? ' (đông người)' : '';
-    const rawDetail = diag
-      ? ` (Det:${diag.rawDetCount ?? 0}/F:${diag.rawFaceCount ?? 0}/Bg:${diag.backgroundCount ?? 0})`
-      : '';
-    lines.push(
-      `<div>Luma: <strong>${l.frameMeanLuma.toFixed(0)}</strong> | Over: ${l.overexposedPct.toFixed(1)}% | Backlit: ${l.backlitDiff.toFixed(0)} | FaceBlown: ${l.isFaceBlownOut}</div>`
-    );
-    lines.push(
-      `<div>Horizon: <strong>${g.horizonDeg.toFixed(1)}°</strong> (${escapeHtml(g.horizonSource)}) | Steady: ${g.isSteady} (${Math.round(g.steadyDurationMs ?? 0)}ms)</div>`
-    );
-    lines.push(
-      `<div>Person: <strong>${s.personCount}</strong>${crowdTag}${rawDetail} | ${escapeHtml(s.frameScale ?? '—')}/${escapeHtml(s.postureBase ?? '—')} | Vis: ${s.avgVisibility.toFixed(2)} | MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`
-    );
-  } else {
-    lines.push(`<div>MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`);
-  }
-
-  if (poseMetrics) {
-    const q = poseMetrics.postureQuality;
-    lines.push(
-      `<div>PoseMetrics: Score <strong>${q.naturalPoseScore.toFixed(2)}</strong> | Yaw ${fmtOptDeg(poseMetrics.shoulderYawDeg)} | Tilt ${fmtOptDeg(poseMetrics.headTiltDeg)} | Lean ${fmtOptDeg(poseMetrics.torsoLeanDeg)} | Elb ${fmtOptDeg(poseMetrics.leftElbowAngleDeg)}/${fmtOptDeg(poseMetrics.rightElbowAngleDeg)} | Stiff:${q.isStiffFrontOn}</div>`
-    );
-  }
-
-  if (evaluation) {
-    const guidance = evaluation.activeGuidance ? escapeHtml(evaluation.activeGuidance.message) : '—';
-    lines.push(
-      `<div>Mode: <strong>${escapeHtml(evaluation.mode)}</strong> | ${escapeHtml(evaluation.phase)} | Score: ${evaluation.scores.total.toFixed(2)} | ${guidance}</div>`
-    );
-  }
-
-  if (poseFeedback) {
-    lines.push(
-      `<div>Pose: fallback=${poseFeedback.fallbackStatic} | active=${escapeHtml(poseFeedback.activeSegmentId ?? '—')} | locked=[${escapeHtml(poseFeedback.lockedSegmentIds.join(','))}]</div>`
-    );
-  }
-
-  if (lastCaptureNote) {
-    lines.push(`<div>Đã chụp: <strong>${escapeHtml(lastCaptureNote)}</strong></div>`);
-  }
-  if (lastErrorNote) {
-    lines.push(`<div>Lỗi: ${escapeHtml(lastErrorNote)}</div>`);
-  }
-
-  debugPanel.innerHTML = lines.join('');
-}
-
-const core = createDirectorCore({
-  videoEl,
-  viewportFrameEl: viewportFrame,
-  onRenderFrame: ({ imuState }) => {
-    if (!cameraStage.hidden) {
-      drawHorizon(imuState);
-    }
-  },
-  onUpdate: (snapshot) => {
-    if (!cameraStage.hidden) {
-      updateDebugPanel(snapshot);
-    }
-  },
-  onError: (err, context) => {
-    if (context !== 'camera_start') {
-      lastErrorNote = err.message || err.name;
-    }
-  },
-});
-
-modeBtn.addEventListener('click', () => {
+// ---------- Wire Controls ----------
+el.modeBtn.addEventListener('click', () => {
   const modes = core.getAvailableModes();
   if (!modes.length) return;
   const current = core.getSnapshot().state.mode;
   const idx = modes.findIndex((m) => m.id === current);
-  const next = modes[(idx + 1) % modes.length];
-  core.setMode(next.id);
+  core.setMode(modes[(idx + 1) % modes.length].id);
 });
 
-poseBtn.addEventListener('click', () => {
+el.gridBtn.addEventListener('click', () => {
+  uiState.showGrid = !uiState.showGrid;
+  ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
+});
+
+el.guidanceToggleBtn.addEventListener('click', () => {
+  uiState.guidanceHidden = !uiState.guidanceHidden;
+  ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
+});
+
+el.backlightBtn.addEventListener('click', () => {
+  const current = core.getSnapshot().state.acceptBacklight;
+  core.setAcceptBacklight(!current);
+});
+
+el.debugBtn.addEventListener('click', () => {
+  uiState.showDebug = !uiState.showDebug;
+  ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
+});
+
+el.blindTestBtn.addEventListener('click', () => {
+  blindTestModal.open();
+});
+
+el.poseToggleBtn.addEventListener('click', () => {
   const current = core.getSnapshot().state.poseEnabled;
   core.setPoseEnabled(!current);
 });
 
-zoomBtn.addEventListener('click', async () => {
+el.posePrevBtn.addEventListener('click', () => core.cyclePose(-1));
+el.poseNextBtn.addEventListener('click', () => core.cyclePose(1));
+
+el.camPoseModeBtn.addEventListener('click', () => {
+  const current = core.getSnapshot().state.cameraPoseMode;
+  core.setCameraPoseMode(current === 'front_tripod' ? 'front_handheld' : 'front_tripod');
+});
+
+ui.attachSwipeHandler((step) => {
+  const snap = core.getSnapshot();
+  if (snap.state.mode === 'portrait' && snap.state.poseEnabled) {
+    core.cyclePose(step);
+  }
+});
+
+el.zoomBtn.addEventListener('click', async () => {
   if (!core.getConfig()) return;
   try {
     await core.cycleZoom();
   } catch (err) {
-    lastErrorNote = err.message || err.name;
-    updateDebugPanel(core.getSnapshot());
+    notes.lastErrorNote = err?.message || err?.name;
+    ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
   }
 });
 
-flipBtn.addEventListener('click', async () => {
+el.flipBtn.addEventListener('click', async () => {
   if (!core.getConfig()) return;
-  flipBtn.disabled = true;
-  lastErrorNote = '';
+  el.flipBtn.disabled = true;
+  notes.lastErrorNote = '';
   try {
     await core.flipCamera();
-    resizeOverlayCanvas();
+    resizeCanvas();
   } catch (err) {
-    lastErrorNote = `đổi cam (${err.name || err.message})`;
-    updateDebugPanel(core.getSnapshot());
+    notes.lastErrorNote = `đổi cam (${err?.name || err?.message})`;
+    ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
   } finally {
-    flipBtn.disabled = false;
+    el.flipBtn.disabled = false;
   }
 });
 
-videoEl.addEventListener('loadedmetadata', () => {
+el.sourceBtn.addEventListener('click', async () => {
+  if (availableDevices.length <= 1) return;
+  el.sourceBtn.disabled = true;
+  notes.lastErrorNote = '';
+  try {
+    const activeId = core.getSnapshot().state.cameraState?.deviceId || null;
+    const idx = availableDevices.findIndex((d) => d.deviceId === activeId);
+    const next = availableDevices[(idx + 1) % availableDevices.length];
+    if (next?.deviceId) {
+      await core.selectCameraDevice(next.deviceId);
+      resizeCanvas();
+    }
+  } catch (err) {
+    notes.lastErrorNote = `nguồn cam (${err?.name || err?.message})`;
+    ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
+  } finally {
+    el.sourceBtn.disabled = false;
+  }
+});
+
+el.videoEl.addEventListener('loadedmetadata', () => {
   if (!core.getConfig()) return;
   core.applyViewportRatio();
-  resizeOverlayCanvas();
+  resizeCanvas();
 });
 
-videoEl.addEventListener('resize', () => {
-  if (!cameraStage.hidden) {
-    updateDebugPanel(core.getSnapshot());
+el.videoEl.addEventListener('resize', () => {
+  if (!el.cameraStage.hidden) {
+    ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
   }
 });
 
-startBtn.addEventListener('click', async () => {
-  startBtn.disabled = true;
-  lastErrorNote = '';
-  setStatus(['Đang tải cấu hình & xin quyền...']);
+window.addEventListener('resize', () => {
+  if (!el.cameraStage.hidden && core.getConfig()) {
+    core.applyViewportRatio();
+    resizeCanvas();
+  }
+});
+
+el.startBtn.addEventListener('click', async () => {
+  el.startBtn.disabled = true;
+  notes.lastErrorNote = '';
+  ui.setStatus(['Đang tải cấu hình & xin quyền...']);
 
   try {
+    uiConfig = await loadOptionalUiConfig('/ui.config.json');
+    renderer.setUiConfig(uiConfig);
+    ui.setUiConfig(uiConfig);
+    sessionLogger.setTargetPairs(uiConfig?.blindTest?.targetPairs);
     await core.init();
+    void poseSvgStore.preloadCatalog();
   } catch (err) {
-    setStatus([`Lỗi cấu hình: ${err.message}`]);
-    startBtn.disabled = false;
+    ui.setStatus([`Lỗi cấu hình: ${err.message}`]);
+    el.startBtn.disabled = false;
     return;
   }
 
   const config = core.getConfig();
   renderRatioButtons(config.defaultAspectRatioId);
-  updateZoomButton(config.camera.zoomLevels[0]);
 
   try {
     await core.start();
   } catch (err) {
     const sensorMsg = err?.imuPermission?.message || 'Cảm biến: chưa kiểm tra';
-    setStatus([`Camera: Từ chối / lỗi (${err.name || err.message})`, sensorMsg]);
-    startBtn.disabled = false;
+    ui.setStatus([`Camera: Từ chối / lỗi (${err.name || err.message})`, sensorMsg]);
+    el.startBtn.disabled = false;
     return;
   }
 
-  startScreen.hidden = true;
-  cameraStage.hidden = false;
+  ui.showCameraStage();
   core.applyViewportRatio();
-  resizeOverlayCanvas();
-  updateDebugPanel(core.getSnapshot());
+  resizeCanvas();
+  await refreshCameraDevices();
+  ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
 });
 
-window.addEventListener('resize', () => {
-  if (!cameraStage.hidden && core.getConfig()) {
-    core.applyViewportRatio();
-    resizeOverlayCanvas();
-  }
-});
-
-captureBtn.addEventListener('click', async () => {
+el.captureBtn.addEventListener('click', async () => {
   if (!core.getSnapshot().state.running) return;
-  captureBtn.disabled = true;
-  lastErrorNote = '';
+  el.captureBtn.disabled = true;
+  notes.lastErrorNote = '';
   try {
     const result = await core.capture();
+    sessionLogger.recordCapture(result, { guidanceHidden: uiState.guidanceHidden });
     const { blob, method } = result;
     const ext = blob.type.includes('png') ? 'png' : 'jpg';
     const fileName = `ai-photo-${Date.now()}.${ext}`;
@@ -399,14 +301,14 @@ captureBtn.addEventListener('click', async () => {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
-    lastCaptureNote = method;
+    notes.lastCaptureNote = method;
   } catch (err) {
     if (err?.name !== 'AbortError') {
-      lastErrorNote = `chụp (${err?.message || err?.name})`;
+      notes.lastErrorNote = `chụp (${err?.message || err?.name})`;
     }
   } finally {
-    updateDebugPanel(core.getSnapshot());
-    captureBtn.disabled = false;
+    ui.updateFromSnapshot(core.getSnapshot(), core, uiState, notes);
+    el.captureBtn.disabled = false;
   }
 });
 
@@ -417,8 +319,8 @@ if ('serviceWorker' in navigator) {
       const reg = await navigator.serviceWorker.register('/sw.js');
       const showUpdate = (worker) => {
         if (!worker) return;
-        updateBanner.hidden = false;
-        updateBanner.onclick = () => {
+        el.updateBanner.hidden = false;
+        el.updateBanner.onclick = () => {
           worker.postMessage({ type: 'SKIP_WAITING' });
         };
       };

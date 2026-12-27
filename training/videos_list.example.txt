@@ -1,0 +1,4 @@
+# Điền 5–10 link video dạy chụp ảnh (ưu tiên nhánh Người / chân dung), mỗi dòng 1 URL:
+# Ví dụ:
+# https://www.youtube.com/watch?v=VIDEO_ID_1
+# https://www.youtube.com/watch?v=VIDEO_ID_2
