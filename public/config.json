@@ -3,7 +3,8 @@
     "idealWidth": 4096,
     "idealHeight": 2160,
     "defaultFacingMode": "environment",
-    "zoomLevels": [1, 2]
+    "zoomLevels": [1, 2],
+    "jpegQuality": 0.85
   },
   "horizon": {
     "levelEnterDeg": 1.2,

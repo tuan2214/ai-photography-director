@@ -12,7 +12,7 @@ Cập nhật lần cuối: `2026-12-25`
 | Việc 6 | Đọc cảm biến nghiêng (IMU), vẽ đường chân trời xanh khi thẳng | **Đã xong** | Chờ kiểm tra trên iPhone |
 | Việc 7 | Vòng lặp khung hình: vẽ mỗi khung, phân tích nặng 5–10 lần/giây | **Đã xong** | Nhánh `feat/frame-loop-viec-7` (5 lần/giây, ưu tiên mát máy) |
 | Việc 8 | Tệp cấu hình, đổi tỉ lệ khung, zoom số dự phòng, lật cam sau/trước | **Đã xong** | Nhánh `feat/config-aspect-zoom-flip-viec-8` |
-| Việc 9 | PWA: manifest, service worker cache, báo "có bản mới" | Chờ thực hiện | Bước tiếp theo |
-| Việc 10 | Chụp & lưu ảnh (iPhone Share / Android ImageCapture), giữ độ phân giải gốc | Chưa bắt đầu | |
+| Việc 9 | PWA: manifest, service worker cache, báo "có bản mới" | **Đã xong** | Nhánh `feat/pwa-and-capture-viec-9-10` |
+| Việc 10 | Chụp & lưu ảnh (iPhone Share / Android ImageCapture), giữ độ phân giải gốc | **Đã xong** | Nhánh `feat/pwa-and-capture-viec-9-10` (Hoàn thành Tầng 1!) |
 
 > **Lưu ý:** Chưa viết code tính năng nào. Chỉ chuẩn bị khung dự án và tài liệu phối hợp giữa 2 máy.
