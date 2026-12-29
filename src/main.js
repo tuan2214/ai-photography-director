@@ -1,6 +1,7 @@
-// Việc 8: Tệp cấu hình config.json, nút chuyển tỉ lệ khung (4:3 / 16:9 / 1:1),
-// zoom số có dự phòng, và nút lật camera sau/trước (tự lật gương, tăng cameraResetSeq & xóa đệm).
+// Machine A core entry: keeps existing minimal Layer 1 UI/CSS and Apple-style horizon level,
+// wired cleanly through `createDirectorCore()` so Machine B can plug in Layers 5 & 6.
 import './style.css';
+import { createDirectorCore } from './core/createDirectorCore.js';
 
 const app = document.querySelector('#app');
 app.innerHTML = `
@@ -16,11 +17,22 @@ app.innerHTML = `
       <canvas id="overlay-canvas" class="overlay-canvas"></canvas>
     </div>
 
-    <aside id="debug-panel" class="debug-panel" aria-live="polite">Đang đọc thông số...</aside>
+    <div id="status-pill" aria-live="polite" style="position:absolute;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:6px;max-width:calc(100vw - 28px);padding:5px 12px;border-radius:999px;background:rgba(0,0,0,0.52);border:1px solid rgba(255,255,255,0.2);color:#fff;font-size:0.78rem;font-weight:600;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;z-index:6;backdrop-filter:blur(6px);">
+      <span id="status-dot" style="width:7px;height:7px;border-radius:50%;flex-shrink:0;background:rgba(255,255,255,0.55);"></span>
+      <span id="status-text" style="overflow:hidden;text-overflow:ellipsis;">Sẵn sàng căn khung</span>
+    </div>
 
-    <button id="update-banner" class="update-banner" type="button" hidden>
+    <aside id="debug-panel" class="debug-panel" aria-live="polite" hidden style="top:max(48px,calc(env(safe-area-inset-top) + 38px));max-width:min(360px,calc(100vw - 24px));z-index:5;">Đang đọc thông số...</aside>
+
+    <button id="update-banner" class="update-banner" type="button" hidden style="z-index:7;">
       Có bản mới, bấm để tải
     </button>
+
+    <div style="position:absolute;right:max(14px,env(safe-area-inset-right));bottom:max(88px,calc(env(safe-area-inset-bottom) + 74px));display:flex;gap:6px;z-index:5;">
+      <button id="debug-btn" class="control-btn" type="button">Debug</button>
+      <button id="mode-btn" class="control-btn" type="button">Chung</button>
+      <button id="pose-btn" class="control-btn" type="button" hidden>Dáng</button>
+    </div>
 
     <div class="controls-bar">
       <div id="ratio-group" class="ratio-group" role="group" aria-label="Tỉ lệ khung hình"></div>
@@ -41,117 +53,23 @@ const viewportFrame = document.querySelector('#viewport-frame');
 const videoEl = document.querySelector('#camera-video');
 const canvasEl = document.querySelector('#overlay-canvas');
 const ctx = canvasEl.getContext('2d');
+const statusDot = document.querySelector('#status-dot');
+const statusText = document.querySelector('#status-text');
 const debugPanel = document.querySelector('#debug-panel');
+const debugBtn = document.querySelector('#debug-btn');
 const ratioGroup = document.querySelector('#ratio-group');
 const captureBtn = document.querySelector('#capture-btn');
 const updateBanner = document.querySelector('#update-banner');
+const modeBtn = document.querySelector('#mode-btn');
+const poseBtn = document.querySelector('#pose-btn');
 const zoomBtn = document.querySelector('#zoom-btn');
 const flipBtn = document.querySelector('#flip-btn');
 
-let config = null;
-let activeStream = null;
-let activeTrack = null;
-let facingMode = 'environment';
-let mirrorX = false;
-let cameraResetSeq = 0;
-let activeRatioId = '4:3';
-let zoomIndex = 0;
-let zoomMode = 'css';
-
-let hasImu = false;
-let smoothRoll = 0;
-let smoothPitch = 0;
-let isLevelLocked = false;
-let imuListening = false;
-
-let rafId = null;
-let renderFrameCount = 0;
-let lastFpsTime = 0;
-let measuredRenderFps = 0;
-let lastAnalysisTime = 0;
-let lastAnalysisMs = 0;
-let analysisCount = 0;
+let lastCaptureNote = '';
+let lastErrorNote = '';
 
 function setStatus(lines) {
-  statusEl.innerHTML = lines.map((line) => `<p>${line}</p>`).join('');
-}
-
-async function loadConfig() {
-  const res = await fetch('/config.json');
-  if (!res.ok) throw new Error(`Không tải được config.json (${res.status})`);
-  config = await res.json();
-  facingMode = config.camera.defaultFacingMode;
-  activeRatioId = config.defaultAspectRatioId;
-  renderRatioButtons();
-  updateZoomButton();
-}
-
-function renderRatioButtons() {
-  ratioGroup.innerHTML = '';
-  for (const item of config.aspectRatios) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `control-btn ratio-btn${item.id === activeRatioId ? ' is-active' : ''}`;
-    btn.textContent = item.label;
-    btn.addEventListener('click', () => {
-      activeRatioId = item.id;
-      applyViewportRatio();
-      renderRatioButtons();
-      updateDebugPanel();
-    });
-    ratioGroup.appendChild(btn);
-  }
-}
-
-function applyViewportRatio() {
-  const item = config.aspectRatios.find((r) => r.id === activeRatioId) || config.aspectRatios[0];
-  const stageRect = cameraStage.getBoundingClientRect();
-  if (!stageRect.width || !stageRect.height) return;
-
-  // Khi màn hình dọc, tỉ lệ 4:3 nghĩa là rộng:cao = 3:4 (item.ratio)
-  const targetRatio = stageRect.height >= stageRect.width ? item.ratio : 1 / item.ratio;
-  let frameW = stageRect.width;
-  let frameH = frameW / targetRatio;
-  if (frameH > stageRect.height) {
-    frameH = stageRect.height;
-    frameW = frameH * targetRatio;
-  }
-
-  viewportFrame.style.width = `${Math.round(frameW)}px`;
-  viewportFrame.style.height = `${Math.round(frameH)}px`;
-  resizeOverlayCanvas();
-}
-
-function updateZoomButton() {
-  const level = config.camera.zoomLevels[zoomIndex] || 1;
-  zoomBtn.textContent = `${level}×`;
-}
-
-async function applyZoom() {
-  const level = config.camera.zoomLevels[zoomIndex] || 1;
-  const caps = activeTrack?.getCapabilities ? activeTrack.getCapabilities() : null;
-
-  if (caps?.zoom && typeof activeTrack.applyConstraints === 'function') {
-    const clamped = Math.min(Math.max(level, caps.zoom.min), caps.zoom.max);
-    try {
-      await activeTrack.applyConstraints({ advanced: [{ zoom: clamped }] });
-      zoomMode = 'native';
-      applyVideoTransform(1);
-      updateDebugPanel();
-      return;
-    } catch {
-      // Dự phòng sang zoom số bằng CSS transform
-    }
-  }
-
-  zoomMode = 'css';
-  applyVideoTransform(level);
-  updateDebugPanel();
-}
-
-function applyVideoTransform(cssScale) {
-  const sx = mirrorX ? -cssScale : cssScale;
-  videoEl.style.transform = `scale(${sx}, ${cssScale})`;
+  statusEl.innerHTML = lines.map((line) => `<p>${escapeHtml(line)}</p>`).join('');
 }
 
 function resizeOverlayCanvas() {
@@ -162,48 +80,316 @@ function resizeOverlayCanvas() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
-function updateDebugPanel() {
-  const settings = activeTrack?.getSettings ? activeTrack.getSettings() : {};
-  const caps = activeTrack?.getCapabilities ? activeTrack.getCapabilities() : null;
-  const zoomLevel = config?.camera.zoomLevels[zoomIndex] || 1;
+function drawDoubleStrokeLine(x1, y1, x2, y2, color, lineWidth = 1.5, dash = null) {
+  ctx.save();
+  if (dash) ctx.setLineDash(dash);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.42)';
+  ctx.lineWidth = lineWidth + 2;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
 
-  const trackRes =
-    settings.width && settings.height ? `${settings.width} × ${settings.height}` : '—';
-  const videoRes =
-    videoEl.videoWidth && videoEl.videoHeight
-      ? `${videoEl.videoWidth} × ${videoEl.videoHeight}`
-      : '—';
-  const fps = settings.frameRate ? `${Math.round(settings.frameRate)} fps` : '—';
-  const maxCaps =
-    caps?.width?.max && caps?.height?.max ? `${caps.width.max} × ${caps.height.max}` : 'N/A';
-
-  const imuLine = hasImu
-    ? `IMU Roll: <strong>${smoothRoll.toFixed(1)}°</strong> ${isLevelLocked ? '(Đạt góc ✓)' : '(Chỉnh nghiêng)'} | Pitch: ${smoothPitch.toFixed(1)}°`
-    : 'IMU: chưa có dữ liệu';
-
-  const hz = config ? Math.round(1000 / config.loop.analysisIntervalMs) : 5;
-
-  debugPanel.innerHTML = [
-    `<div>Cam: <strong>${facingMode}</strong> | mirrorX: ${mirrorX} | resetSeq: #${cameraResetSeq}</div>`,
-    `<div>Tỉ lệ: <strong>${activeRatioId}</strong> | Zoom: ${zoomLevel}× (${zoomMode})</div>`,
-    `<div>Track: <strong>${trackRes}</strong> (${fps}) | Video: ${videoRes}</div>`,
-    `<div>Max hỗ trợ: ${maxCaps}</div>`,
-    `<div>${imuLine}</div>`,
-    `<div>Vẽ: <strong>${measuredRenderFps} FPS</strong> | Phân tích: ${lastAnalysisMs.toFixed(1)} ms (${hz} Hz, #${analysisCount})</div>`,
-  ].join('');
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+  ctx.restore();
 }
 
-function drawHorizon() {
-  const width = canvasEl.clientWidth;
-  const height = canvasEl.clientHeight;
-  if (!width || !height || !hasImu || !config) {
-    ctx.clearRect(0, 0, width || 0, height || 0);
-    return;
+function drawCornerBrackets(x, y, w, h, color, lineWidth = 2.2) {
+  const len = Math.max(10, Math.min(26, Math.min(w, h) * 0.24));
+  const corners = [
+    [x, y + len, x, y, x + len, y],
+    [x + w - len, y, x + w, y, x + w, y + len],
+    [x, y + h - len, x, y + h, x + len, y + h],
+    [x + w - len, y + h, x + w, y + h, x + w, y + h - len],
+  ];
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
+  ctx.lineWidth = lineWidth + 2.2;
+  ctx.beginPath();
+  for (let i = 0; i < corners.length; i += 1) {
+    const c = corners[i];
+    ctx.moveTo(c[0], c[1]);
+    ctx.lineTo(c[2], c[3]);
+    ctx.lineTo(c[4], c[5]);
+  }
+  ctx.stroke();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.beginPath();
+  for (let i = 0; i < corners.length; i += 1) {
+    const c = corners[i];
+    ctx.moveTo(c[0], c[1]);
+    ctx.lineTo(c[2], c[3]);
+    ctx.lineTo(c[4], c[5]);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawChevron(cx, cy, direction, color) {
+  const hw = 9;
+  const hh = 5;
+  const dy = direction === 'up' ? -hh : hh;
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+  ctx.lineWidth = 4.4;
+  ctx.beginPath();
+  ctx.moveTo(cx - hw, cy - dy * 0.6);
+  ctx.lineTo(cx, cy + dy);
+  ctx.lineTo(cx + hw, cy - dy * 0.6);
+  ctx.stroke();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(cx - hw, cy - dy * 0.6);
+  ctx.lineTo(cx, cy + dy);
+  ctx.lineTo(cx + hw, cy - dy * 0.6);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCompositionGuides(visualGuides, width, height) {
+  if (!visualGuides) return;
+
+  // 1. Subtle 1/3 rule-of-thirds grid
+  const gx = visualGuides.grid?.thirdsX;
+  const gy = visualGuides.grid?.thirdsY;
+  if (Array.isArray(gx) && Array.isArray(gy)) {
+    for (let i = 0; i < gx.length; i += 1) {
+      const px = gx[i] * width;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.16)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, height);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, height);
+      ctx.stroke();
+      ctx.restore();
+    }
+    for (let i = 0; i < gy.length; i += 1) {
+      const py = gy[i] * height;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.16)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, py);
+      ctx.lineTo(width, py);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, py);
+      ctx.lineTo(width, py);
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
-  ctx.clearRect(0, 0, width, height);
+  // 2. Landscape / outdoor horizon snap line, live horizon, chevron, sun & foreground cue
+  const hg = visualGuides.horizonGuide;
+  if (hg) {
+    const targetY = hg.targetYNorm * height;
+    const snapColor = hg.aligned ? '#22c55e' : 'rgba(224, 242, 254, 0.78)';
+    if (hg.aligned) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(34, 197, 94, 0.55)';
+      ctx.shadowBlur = 8;
+      drawDoubleStrokeLine(width * 0.08, targetY, width * 0.92, targetY, snapColor, 2.2, [8, 6]);
+      ctx.restore();
+    } else {
+      drawDoubleStrokeLine(width * 0.08, targetY, width * 0.92, targetY, snapColor, 1.5, [7, 6]);
+    }
+
+    if (Number.isFinite(hg.detectedYNorm)) {
+      const detY = hg.detectedYNorm * height;
+      const lineHalf = width * 0.36;
+      const detColor = hg.aligned ? '#22c55e' : '#fbbf24';
+      ctx.save();
+      ctx.translate(width / 2, detY);
+      ctx.rotate(((hg.detectedAngleDeg || 0) * Math.PI) / 180);
+      drawDoubleStrokeLine(-lineHalf, 0, lineHalf, 0, detColor, 2);
+      ctx.restore();
+
+      if (hg.direction === 'up' || hg.direction === 'down') {
+        const chevY = hg.direction === 'up' ? Math.max(24, detY - 16) : Math.min(height - 24, detY + 16);
+        drawChevron(width / 2, chevY, hg.direction, '#fbbf24');
+      }
+    }
+  }
+
+  const sg = visualGuides.sunGuide;
+  if (sg?.currentNorm && sg?.targetNorm) {
+    const sx = sg.currentNorm.x * width;
+    const sy = sg.currentNorm.y * height;
+    const tx = sg.targetNorm.x * width;
+    const ty = sg.targetNorm.y * height;
+    const base = Math.min(width, height);
+    const sunR = Math.max(10, Math.min(28, (sg.currentNorm.radiusNorm || 0.035) * base * 1.35));
+    const targetR = Math.max(12, Math.min(20, base * 0.045));
+    const sunColor = sg.aligned ? '#22c55e' : '#fbbf24';
+
+    if (!sg.aligned) {
+      drawDoubleStrokeLine(sx, sy, tx, ty, 'rgba(251, 191, 36, 0.72)', 1.3, [4, 5]);
+      ctx.save();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.arc(tx, ty, targetR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(tx, ty, targetR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.5)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(sx, sy, sunR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = sunColor;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(sx, sy, sunR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const fg = visualGuides.foregroundCue;
+  if (fg?.needsForeground) {
+    const fy = (fg.zoneYStart ?? 0.6667) * height;
+    const fh = Math.max(20, height * 0.94 - fy);
+    drawCornerBrackets(width * 0.07, fy, width * 0.86, fh, 'rgba(251, 191, 36, 0.68)', 1.8);
+  }
+
+  // 3. Target point crosshair / dot (food center crosshair or person/group snap dot)
+  if (visualGuides.targetPointNorm) {
+    const tx = visualGuides.targetPointNorm.x * width;
+    const ty = visualGuides.targetPointNorm.y * height;
+    if (visualGuides.mode === 'food') {
+      const arm = 10;
+      drawDoubleStrokeLine(tx - arm, ty, tx + arm, ty, 'rgba(255, 255, 255, 0.82)', 1.4);
+      drawDoubleStrokeLine(tx, ty - arm, tx, ty + arm, 'rgba(255, 255, 255, 0.82)', 1.4);
+    } else {
+      ctx.save();
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.beginPath();
+      ctx.arc(tx, ty, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.beginPath();
+      ctx.arc(tx, ty, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // 4. Subject corner brackets (food / person / group)
+  const boxes = visualGuides.subjectBoxes;
+  if (Array.isArray(boxes)) {
+    for (let i = 0; i < boxes.length; i += 1) {
+      const item = boxes[i];
+      if (!item?.box) continue;
+      let color = item.role === 'food' ? '#f59e0b' : '#e0f2fe';
+      if (item.clipped) color = '#f87171';
+      else if (item.aligned) color = '#22c55e';
+      drawCornerBrackets(
+        item.box.x * width,
+        item.box.y * height,
+        item.box.w * width,
+        item.box.h * height,
+        color,
+        2.2
+      );
+    }
+  }
+
+  // 5. Compact left-edge 45° / 90° pitch gauge bar in food mode
+  const pg = visualGuides.pitchGuide;
+  if (pg) {
+    const barX = Math.max(14, width * 0.045);
+    const barTop = height * 0.3;
+    const barH = height * 0.4;
+    const barBot = barTop + barH;
+    const pitchToY = (deg) => {
+      const clamped = Math.max(0, Math.min(95, deg));
+      return barBot - (clamped / 95) * barH;
+    };
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(barX, barTop);
+    ctx.lineTo(barX, barBot);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(barX, barTop);
+    ctx.lineTo(barX, barBot);
+    ctx.stroke();
+
+    // Ticks for 45° and 90°
+    const y45 = pitchToY(45);
+    const y90 = pitchToY(90);
+    drawDoubleStrokeLine(barX - 5, y45, barX + 6, y45, 'rgba(255,255,255,0.85)', 1.6);
+    drawDoubleStrokeLine(barX - 5, y90, barX + 6, y90, 'rgba(255,255,255,0.85)', 1.6);
+
+    ctx.font = '600 10px system-ui, -apple-system, sans-serif';
+    ctx.fillStyle = 'rgba(0,0,0,0.65)';
+    ctx.fillText('90°', barX + 9, y90 + 4);
+    ctx.fillText('45°', barX + 9, y45 + 4);
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fillText('90°', barX + 8, y90 + 3);
+    ctx.fillText('45°', barX + 8, y45 + 3);
+
+    const curY = pitchToY(pg.pitchDeg ?? 0);
+    const dotColor = pg.aligned ? '#22c55e' : '#f59e0b';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+    ctx.beginPath();
+    ctx.arc(barX, curY, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = dotColor;
+    ctx.beginPath();
+    ctx.arc(barX, curY, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawAppleLevel(imuState, width, height) {
+  const config = core.getConfig();
+  if (!imuState?.hasImu || !config) return;
 
   const { fadeStartDeg, hideDeg } = config.horizon;
+  const smoothRoll = imuState.smoothRollDeg;
   const absRoll = Math.abs(smoothRoll);
   if (absRoll >= hideDeg) return;
 
@@ -223,7 +409,7 @@ function drawHorizon() {
   ctx.globalAlpha = opacity;
   ctx.lineCap = 'round';
 
-  if (isLevelLocked) {
+  if (imuState.isLevelLocked) {
     const totalHalf = tickGap + tickLen;
     ctx.shadowColor = 'rgba(34, 197, 94, 0.55)';
     ctx.shadowBlur = 8;
@@ -258,177 +444,300 @@ function drawHorizon() {
   ctx.restore();
 }
 
-function resetSmoothingBuffers() {
-  hasImu = false;
-  smoothRoll = 0;
-  smoothPitch = 0;
-  isLevelLocked = false;
+function drawOverlay(imuState, visualGuides) {
+  const width = canvasEl.clientWidth;
+  const height = canvasEl.clientHeight;
+  ctx.clearRect(0, 0, width || 0, height || 0);
+  if (!width || !height) return;
+
+  drawCompositionGuides(visualGuides, width, height);
+  drawAppleLevel(imuState, width, height);
 }
 
-function handleOrientation(event) {
-  if (!config || (typeof event.gamma !== 'number' && typeof event.beta !== 'number')) return;
+function renderRatioButtons(activeRatioId) {
+  const config = core.getConfig();
+  if (!config) return;
+  ratioGroup.innerHTML = '';
+  for (const item of config.aspectRatios) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `control-btn ratio-btn${item.id === activeRatioId ? ' is-active' : ''}`;
+    btn.textContent = item.label;
+    btn.addEventListener('click', () => {
+      core.setAspectRatio(item.id);
+      resizeOverlayCanvas();
+      renderRatioButtons(item.id);
+    });
+    ratioGroup.appendChild(btn);
+  }
+}
 
-  const { imuSmoothing, levelEnterDeg, levelExitDeg } = config.horizon;
-  const rawRoll = typeof event.gamma === 'number' ? event.gamma : 0;
-  const rawPitch = typeof event.beta === 'number' ? event.beta : 0;
+function updateZoomButton(zoomFactor) {
+  zoomBtn.textContent = `${zoomFactor || 1}×`;
+}
 
-  if (!hasImu) {
-    smoothRoll = rawRoll;
-    smoothPitch = rawPitch;
-    hasImu = true;
+function escapeHtml(text) {
+  return String(text)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function fmtOptDeg(value) {
+  return Number.isFinite(value) ? `${value.toFixed(0)}°` : '—';
+}
+
+const SKY_TYPE_LABELS = Object.freeze({
+  day: 'Ngày',
+  sunset: 'Hoàng hôn',
+  night: 'Đêm',
+  none: 'Không',
+});
+
+const SCENE_CONTEXT_LABELS = Object.freeze({
+  general: 'Chung',
+  landscape_outdoor: 'Phong cảnh',
+  person_solo: 'Chân dung đơn',
+  person_group: 'Nhóm người',
+  food_only: 'Đồ ăn',
+  food_with_diner_bg: 'Đồ ăn (người phía sau)',
+  person_with_food: 'Người + đồ ăn',
+});
+
+function updateStatusPill(snapshot, modeLabel) {
+  const ev = snapshot?.evaluation;
+  if (ev?.phase === 'READY_TO_SHOOT') {
+    statusDot.style.background = '#22c55e';
+    statusText.textContent = 'Sẵn sàng';
+    return;
+  }
+  const msg = ev?.activeGuidance?.message;
+  statusDot.style.background = msg ? '#fbbf24' : 'rgba(255,255,255,0.55)';
+  statusText.textContent = msg ? `${modeLabel} · ${msg}` : modeLabel;
+}
+
+function updateDebugPanel(snapshot) {
+  if (!snapshot) return;
+  const config = core.getConfig();
+  const { perception, evaluation, poseFeedback, poseMetrics, metrics, state } = snapshot;
+  const cam = state.cameraState;
+  const imu = state.imuState;
+
+  if (cam) {
+    updateZoomButton(cam.zoomFactor);
+  }
+  const modes = core.getAvailableModes();
+  const currentModeObj = modes.find((m) => m.id === state.mode);
+  const modeLabel = currentModeObj ? currentModeObj.label : state.mode;
+  modeBtn.textContent = modeLabel;
+  poseBtn.hidden = state.mode !== 'portrait';
+  poseBtn.classList.toggle('is-active', Boolean(state.poseEnabled));
+  poseBtn.textContent = state.poseEnabled ? 'Dáng: Bật' : 'Dáng: Tắt';
+  updateStatusPill(snapshot, modeLabel);
+
+  if (debugPanel.hidden) return;
+
+  const videoRes =
+    cam?.videoWidth && cam?.videoHeight ? `${cam.videoWidth} × ${cam.videoHeight}` : '—';
+  const fps = cam?.trackFps ? `${Math.round(cam.trackFps)} fps` : '—';
+  const maxCaps =
+    cam?.capsMaxWidth && cam?.capsMaxHeight
+      ? `${cam.capsMaxWidth} × ${cam.capsMaxHeight}`
+      : 'N/A';
+
+  const imuLine = imu?.hasImu
+    ? `IMU Roll: <strong>${imu.smoothRollDeg.toFixed(1)}°</strong> ${imu.isLevelLocked ? '(Đạt ✓)' : '(Nghiêng)'} | Pitch: ${imu.pitchDeg.toFixed(1)}° (${imu.cameraAngleGroup}) | Shake: ${imu.shakeScore.toFixed(2)}`
+    : 'IMU: chưa có dữ liệu';
+
+  const targetHz = config ? Math.round(1000 / config.loop.analysisIntervalMs) : 5;
+  const perfLine = `Vẽ: <strong>${metrics.renderFps} FPS</strong> | Phân tích: ${metrics.lastAnalysisMs.toFixed(1)} ms (${targetHz} Hz, #${metrics.analysisCount})`;
+
+  const lines = [
+    `<div>Cam: <strong>${escapeHtml(cam?.cameraFacing ?? '—')}</strong> | mirrorX: ${cam?.isMirrored ?? false} | resetSeq: #${cam?.cameraResetSeq ?? 0}</div>`,
+    `<div>Tỉ lệ: <strong>${escapeHtml(cam?.aspectRatio ?? '—')}</strong> | Zoom: ${cam?.zoomFactor ?? 1}× (${escapeHtml(cam?.zoomMode ?? 'css')})</div>`,
+    `<div>Res: <strong>${videoRes}</strong> (${fps}) | Max: ${maxCaps}</div>`,
+    `<div>${imuLine}</div>`,
+    `<div>${perfLine}</div>`,
+  ];
+
+  const diag = state.subjectDiagnostics;
+  if (perception) {
+    const l = perception.lighting;
+    const g = perception.geometry;
+    const s = perception.subjects;
+    const crowdTag = diag?.isCrowd ? ' (đông người)' : '';
+    const rawDetail = diag
+      ? ` (Det:${diag.rawDetCount ?? 0}/F:${diag.rawFaceCount ?? 0}/Bg:${diag.backgroundCount ?? 0})`
+      : '';
+    const groupClipTag =
+      state.mode === 'portrait' && diag?.groupEdgeClipped ? ' | GroupClip: YES' : '';
+    lines.push(
+      `<div>Luma: <strong>${l.frameMeanLuma.toFixed(0)}</strong> | Over: ${l.overexposedPct.toFixed(1)}% | Backlit: ${l.backlitDiff.toFixed(0)} | FaceBlown: ${l.isFaceBlownOut}</div>`
+    );
+    lines.push(
+      `<div>Horizon: <strong>${g.horizonDeg.toFixed(1)}°</strong> (${escapeHtml(g.horizonSource)}) | Steady: ${g.isSteady} (${Math.round(g.steadyDurationMs ?? 0)}ms)</div>`
+    );
+    lines.push(
+      `<div>Person: <strong>${s.personCount}</strong>${crowdTag}${rawDetail} | ${escapeHtml(s.frameScale ?? '—')}/${escapeHtml(s.postureBase ?? '—')} | Vis: ${s.avgVisibility.toFixed(2)} | MP: ${escapeHtml(state.subjectDetectorStatus)}${groupClipTag}</div>`
+    );
   } else {
-    smoothRoll = smoothRoll + (rawRoll - smoothRoll) * imuSmoothing;
-    smoothPitch = smoothPitch + (rawPitch - smoothPitch) * imuSmoothing;
+    lines.push(`<div>MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`);
+  }
+  if (state.subjectDetectorError) {
+    lines.push(`<div style="color:#ffb4a2;word-break:break-word;">MP err: ${escapeHtml(state.subjectDetectorError)}</div>`);
   }
 
-  const absRoll = Math.abs(smoothRoll);
-  if (!isLevelLocked && absRoll <= levelEnterDeg) {
-    isLevelLocked = true;
-  } else if (isLevelLocked && absRoll > levelExitDeg) {
-    isLevelLocked = false;
+  if (state.sceneDiagnostics) {
+    const sd = state.sceneDiagnostics;
+    const skyLabel = SKY_TYPE_LABELS[sd.skyType] || 'Không';
+    const sunTag = sd.sunPointNorm ? ' | Mặt trời ✓' : '';
+    lines.push(
+      `<div>Cảnh: Trời <strong>${Math.round((sd.skyRatio ?? 0) * 100)}%</strong> (${skyLabel}) | Nước ${Math.round((sd.waterRatio ?? 0) * 100)}% | Rối nhà/cột ${(sd.urbanClutterScore ?? 0).toFixed(2)}${sunTag}</div>`
+    );
   }
+
+  if (diag?.sceneContext) {
+    const ctxLabel = SCENE_CONTEXT_LABELS[diag.sceneContext] || diag.sceneContext;
+    lines.push(`<div>Bối cảnh: <strong>${escapeHtml(ctxLabel)}</strong></div>`);
+  }
+
+  if (state.mode === 'food' || (diag?.foodCount ?? 0) > 0) {
+    const srcLabel = diag?.foodSource === 'salience' ? 'Tách nền' : diag?.foodSource === 'detector' ? 'AI' : 'Không';
+    lines.push(`<div>Food: <strong>${diag?.foodCount ?? 0}</strong> (${srcLabel})</div>`);
+  }
+
+  if (poseMetrics) {
+    const q = poseMetrics.postureQuality;
+    lines.push(
+      `<div>PoseMetrics: Score <strong>${q.naturalPoseScore.toFixed(2)}</strong> | Yaw ${fmtOptDeg(poseMetrics.shoulderYawDeg)} | Tilt ${fmtOptDeg(poseMetrics.headTiltDeg)} | Lean ${fmtOptDeg(poseMetrics.torsoLeanDeg)} | Elb ${fmtOptDeg(poseMetrics.leftElbowAngleDeg)}/${fmtOptDeg(poseMetrics.rightElbowAngleDeg)} | Stiff:${q.isStiffFrontOn}</div>`
+    );
+  }
+
+  if (evaluation) {
+    const guidance = evaluation.activeGuidance ? escapeHtml(evaluation.activeGuidance.message) : '—';
+    lines.push(
+      `<div>Mode: <strong>${escapeHtml(evaluation.mode)}</strong> | ${escapeHtml(evaluation.phase)} | Score: ${evaluation.scores.total.toFixed(2)} | ${guidance}</div>`
+    );
+  }
+
+  if (poseFeedback) {
+    lines.push(
+      `<div>Pose: fallback=${poseFeedback.fallbackStatic} | active=${escapeHtml(poseFeedback.activeSegmentId ?? '—')} | locked=[${escapeHtml(poseFeedback.lockedSegmentIds.join(','))}]</div>`
+    );
+  }
+
+  if (lastCaptureNote) {
+    lines.push(`<div>Đã chụp: <strong>${escapeHtml(lastCaptureNote)}</strong></div>`);
+  }
+  if (lastErrorNote) {
+    lines.push(`<div>Lỗi: ${escapeHtml(lastErrorNote)}</div>`);
+  }
+
+  debugPanel.innerHTML = lines.join('');
 }
 
-// Khối chờ phân tích nặng Tầng 2 (chạy ~5 lần/giây theo config.json để mát máy)
-function runHeavyAnalysis() {
-  const t0 = performance.now();
-  analysisCount += 1;
-  lastAnalysisMs = performance.now() - t0;
-}
-
-function frameLoop(now) {
-  if (!cameraStage.hidden && config) {
-    drawHorizon();
-
-    renderFrameCount += 1;
-    if (lastFpsTime === 0) lastFpsTime = now;
-    if (now - lastFpsTime >= 1000) {
-      measuredRenderFps = Math.round((renderFrameCount * 1000) / (now - lastFpsTime));
-      renderFrameCount = 0;
-      lastFpsTime = now;
-      updateDebugPanel();
+const core = createDirectorCore({
+  videoEl,
+  viewportFrameEl: viewportFrame,
+  onRenderFrame: ({ imuState, visualGuides }) => {
+    if (!cameraStage.hidden) {
+      drawOverlay(imuState, visualGuides);
     }
-
-    if (now - lastAnalysisTime >= config.loop.analysisIntervalMs) {
-      lastAnalysisTime = now;
-      runHeavyAnalysis();
+  },
+  onUpdate: (snapshot) => {
+    if (!cameraStage.hidden) {
+      updateDebugPanel(snapshot);
     }
-  }
-  rafId = requestAnimationFrame(frameLoop);
-}
-
-function startFrameLoop() {
-  if (rafId !== null) return;
-  lastFpsTime = 0;
-  lastAnalysisTime = 0;
-  rafId = requestAnimationFrame(frameLoop);
-}
-
-function startImuListener() {
-  if (imuListening || typeof DeviceOrientationEvent === 'undefined') return;
-  window.addEventListener('deviceorientation', handleOrientation);
-  imuListening = true;
-}
-
-async function requestSensorPermission() {
-  if (typeof DeviceOrientationEvent === 'undefined') {
-    return 'Cảm biến nghiêng: thiết bị không hỗ trợ';
-  }
-  if (typeof DeviceOrientationEvent.requestPermission === 'function') {
-    try {
-      const result = await DeviceOrientationEvent.requestPermission();
-      return result === 'granted'
-        ? 'Cảm biến nghiêng: Đã cấp quyền ✓'
-        : `Cảm biến nghiêng: ${result}`;
-    } catch (err) {
-      return `Cảm biến nghiêng: lỗi (${err.name || err.message})`;
+  },
+  onError: (err, context) => {
+    if (context !== 'camera_start') {
+      lastErrorNote = err.message || err.name;
     }
-  }
-  return 'Cảm biến nghiêng: sẵn sàng';
-}
+  },
+});
 
-function stopCurrentCamera() {
-  if (activeStream) {
-    activeStream.getTracks().forEach((track) => track.stop());
-    activeStream = null;
-    activeTrack = null;
+debugBtn.addEventListener('click', () => {
+  debugPanel.hidden = !debugPanel.hidden;
+  debugBtn.classList.toggle('is-active', !debugPanel.hidden);
+  if (!debugPanel.hidden) {
+    updateDebugPanel(core.getSnapshot());
   }
-}
+});
 
-async function startCamera() {
-  if (!navigator.mediaDevices?.getUserMedia) {
-    throw new Error('Trình duyệt không hỗ trợ camera');
-  }
-  stopCurrentCamera();
-  const stream = await navigator.mediaDevices.getUserMedia({
-    video: {
-      facingMode: { ideal: facingMode },
-      width: { ideal: config.camera.idealWidth },
-      height: { ideal: config.camera.idealHeight },
-    },
-    audio: false,
-  });
-  activeStream = stream;
-  activeTrack = stream.getVideoTracks()[0] || null;
-  mirrorX = facingMode === 'user';
-  videoEl.srcObject = stream;
-  await videoEl.play();
-  await applyZoom();
-}
+modeBtn.addEventListener('click', () => {
+  const modes = core.getAvailableModes();
+  if (!modes.length) return;
+  const current = core.getSnapshot().state.mode;
+  const idx = modes.findIndex((m) => m.id === current);
+  const next = modes[(idx + 1) % modes.length];
+  core.setMode(next.id);
+});
+
+poseBtn.addEventListener('click', () => {
+  const current = core.getSnapshot().state.poseEnabled;
+  core.setPoseEnabled(!current);
+});
 
 zoomBtn.addEventListener('click', async () => {
-  if (!config) return;
-  zoomIndex = (zoomIndex + 1) % config.camera.zoomLevels.length;
-  updateZoomButton();
-  await applyZoom();
+  if (!core.getConfig()) return;
+  try {
+    await core.cycleZoom();
+  } catch (err) {
+    lastErrorNote = err.message || err.name;
+    updateDebugPanel(core.getSnapshot());
+  }
 });
 
 flipBtn.addEventListener('click', async () => {
-  if (!config) return;
+  if (!core.getConfig()) return;
   flipBtn.disabled = true;
-  facingMode = facingMode === 'environment' ? 'user' : 'environment';
-  zoomIndex = 0;
-  updateZoomButton();
-  cameraResetSeq += 1;
-  resetSmoothingBuffers();
+  lastErrorNote = '';
   try {
-    await startCamera();
-    applyViewportRatio();
-    updateDebugPanel();
+    await core.flipCamera();
+    resizeOverlayCanvas();
   } catch (err) {
-    debugPanel.innerHTML = `<div>Lỗi đổi cam: ${err.name || err.message}</div>`;
+    lastErrorNote = `đổi cam (${err.name || err.message})`;
+    updateDebugPanel(core.getSnapshot());
   } finally {
     flipBtn.disabled = false;
   }
 });
 
 videoEl.addEventListener('loadedmetadata', () => {
-  applyViewportRatio();
-  updateDebugPanel();
+  if (!core.getConfig()) return;
+  core.applyViewportRatio();
+  resizeOverlayCanvas();
 });
-videoEl.addEventListener('resize', updateDebugPanel);
+
+videoEl.addEventListener('resize', () => {
+  if (!cameraStage.hidden) {
+    updateDebugPanel(core.getSnapshot());
+  }
+});
 
 startBtn.addEventListener('click', async () => {
   startBtn.disabled = true;
+  lastErrorNote = '';
   setStatus(['Đang tải cấu hình & xin quyền...']);
 
   try {
-    if (!config) await loadConfig();
+    await core.init();
   } catch (err) {
     setStatus([`Lỗi cấu hình: ${err.message}`]);
     startBtn.disabled = false;
     return;
   }
 
-  const sensorPromise = requestSensorPermission();
-  const cameraPromise = startCamera()
-    .then(() => ({ ok: true }))
-    .catch((err) => ({ ok: false, error: err }));
+  const config = core.getConfig();
+  renderRatioButtons(config.defaultAspectRatioId);
+  updateZoomButton(config.camera.zoomLevels[0]);
 
-  const [cameraResult, sensorMsg] = await Promise.all([cameraPromise, sensorPromise]);
-
-  if (!cameraResult.ok) {
-    const err = cameraResult.error;
+  try {
+    await core.start();
+  } catch (err) {
+    const sensorMsg = err?.imuPermission?.message || 'Cảm biến: chưa kiểm tra';
     setStatus([`Camera: Từ chối / lỗi (${err.name || err.message})`, sensorMsg]);
     startBtn.disabled = false;
     return;
@@ -436,61 +745,25 @@ startBtn.addEventListener('click', async () => {
 
   startScreen.hidden = true;
   cameraStage.hidden = false;
-  applyViewportRatio();
-  startImuListener();
-  startFrameLoop();
-  updateDebugPanel();
+  core.applyViewportRatio();
+  resizeOverlayCanvas();
+  updateDebugPanel(core.getSnapshot());
 });
 
 window.addEventListener('resize', () => {
-  if (!cameraStage.hidden && config) {
-    applyViewportRatio();
-    updateDebugPanel();
+  if (!cameraStage.hidden && core.getConfig()) {
+    core.applyViewportRatio();
+    resizeOverlayCanvas();
   }
 });
 
-// Việc 10: Chụp & lưu ảnh gốc không dính lớp vẽ canvas (ImageCapture / Share API iPhone)
-async function captureCleanBlob() {
-  if (typeof window.ImageCapture === 'function' && activeTrack) {
-    try {
-      const imageCapture = new window.ImageCapture(activeTrack);
-      const blob = await imageCapture.takePhoto();
-      if (blob && blob.size > 0) return { blob, method: 'ImageCapture' };
-    } catch {
-      // Dự phòng sang chụp trực tiếp từ <video> ở độ phân giải gốc
-    }
-  }
-
-  const vw = videoEl.videoWidth;
-  const vh = videoEl.videoHeight;
-  if (!vw || !vh) throw new Error('Video chưa sẵn sàng');
-
-  const off = document.createElement('canvas');
-  off.width = vw;
-  off.height = vh;
-  const offCtx = off.getContext('2d');
-  if (mirrorX) {
-    offCtx.translate(vw, 0);
-    offCtx.scale(-1, 1);
-  }
-  offCtx.drawImage(videoEl, 0, 0, vw, vh);
-
-  const jpegQuality = config?.camera?.jpegQuality ?? 0.85;
-  const blob = await new Promise((resolve, reject) => {
-    off.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error('Không tạo được ảnh JPEG'))),
-      'image/jpeg',
-      jpegQuality
-    );
-  });
-  return { blob, method: `video ${vw}×${vh}` };
-}
-
 captureBtn.addEventListener('click', async () => {
-  if (!activeTrack) return;
+  if (!core.getSnapshot().state.running) return;
   captureBtn.disabled = true;
+  lastErrorNote = '';
   try {
-    const { blob, method } = await captureCleanBlob();
+    const result = await core.capture();
+    const { blob, method } = result;
     const ext = blob.type.includes('png') ? 'png' : 'jpg';
     const fileName = `ai-photo-${Date.now()}.${ext}`;
     const file = new File([blob], fileName, { type: blob.type || 'image/jpeg' });
@@ -507,18 +780,18 @@ captureBtn.addEventListener('click', async () => {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
     }
-    updateDebugPanel();
-    debugPanel.innerHTML += `<div>Đã chụp: <strong>${method}</strong></div>`;
+    lastCaptureNote = method;
   } catch (err) {
     if (err?.name !== 'AbortError') {
-      debugPanel.innerHTML += `<div>Lỗi chụp: ${err?.message || err?.name}</div>`;
+      lastErrorNote = `chụp (${err?.message || err?.name})`;
     }
   } finally {
+    updateDebugPanel(core.getSnapshot());
     captureBtn.disabled = false;
   }
 });
 
-// Việc 9: Đăng ký Service Worker & hiện thanh báo khi có bản mới
+// PWA: Đăng ký Service Worker & hiện thanh báo khi có bản mới
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', async () => {
     try {
