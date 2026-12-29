@@ -109,6 +109,101 @@ test('classifySegmentStyle emits Double-Stroke shadow thicker than main stroke',
   assert.equal(idle.state, 'idle');
 });
 
+test('classifySegmentStyle draws occluded segment as dashed faint per ui.config.json config', () => {
+  const fb = {
+    enabled: true,
+    fallbackStatic: false,
+    selectedPoseId: 'portrait_half_stand_45',
+    renderTransform: { xNorm: 0.5, yNorm: 0.4, scale: 1, mirrorX: false },
+    activeSegmentId: 'seg-left-arm',
+    lockedSegmentIds: ['seg-torso'],
+    isPoseLocked: false,
+    occludedSegmentIds: ['seg-right-arm'],
+  };
+
+  const occluded = classifySegmentStyle('seg-right-arm', fb, 500, uiConfig, 0);
+  assert.equal(occluded.state, 'occluded');
+  assert.equal(occluded.strokeStyle, uiConfig.poseOverlay.occludedColor);
+  assert.equal(occluded.lineWidthPx, uiConfig.poseOverlay.occludedLineWidthPx);
+  assert.equal(occluded.alpha, uiConfig.poseOverlay.occludedAlpha);
+  assert.deepEqual(
+    occluded.dashPattern,
+    [uiConfig.poseOverlay.occludedDashLengthPx, uiConfig.poseOverlay.occludedDashGapPx]
+  );
+  assert.equal(occluded.dashOffset, 0);
+  assert.equal(occluded.shadowGlowColor, 'transparent');
+
+  // A non-occluded active segment still draws normally (no false error)
+  const active = classifySegmentStyle('seg-left-arm', fb, 500, uiConfig, 0);
+  assert.equal(active.state, 'active');
+  assert.notEqual(active.strokeStyle, uiConfig.poseOverlay.occludedColor);
+
+  // Segment not in occludedSegmentIds falls back to idle
+  const idleSeg = classifySegmentStyle('seg-head', fb, 500, uiConfig, 0);
+  assert.equal(idleSeg.state, 'idle');
+});
+
+test('drawPoseOverlay draws occludedSegmentIds dashed faint with ZERO text calls', async () => {
+  const svgSample = fs.readFileSync(
+    new URL('../public/assets/poses/portrait_half_stand_45.svg', import.meta.url),
+    'utf8'
+  );
+  const store = createPoseSvgStore({
+    enablePath2D: false,
+    fetchImpl: async () => ({ ok: true, text: async () => svgSample }),
+  });
+  store.registerCatalog([
+    { id: 'portrait_half_stand_45', svgFile: '/assets/poses/portrait_half_stand_45.svg', viewBox: '0 0 1000 1000' },
+  ]);
+  await store.ensurePoseLoaded('portrait_half_stand_45');
+
+  const ctx = createMockCtx();
+  const drawn = [];
+  const renderer = createCanvasRenderer({
+    canvasEl: { width: 720, height: 960, clientWidth: 720, clientHeight: 960 },
+    ctx,
+    uiConfig: DEFAULT_UI_CONFIG,
+    poseSvgStore: store,
+    pathDrawer: (c, segId) => {
+      drawn.push({ segId, strokeStyle: c.strokeStyle, lineWidth: c.lineWidth });
+    },
+  });
+
+  renderer.render({
+    timestamp: 1000,
+    imuState: { hasImu: true, smoothRollDeg: 0.4, isLevelLocked: true },
+    evaluation: { phase: 'POSE_GUIDANCE', frameReady: true },
+    poseFeedback: {
+      enabled: true,
+      fallbackStatic: false,
+      selectedPoseId: 'portrait_half_stand_45',
+      renderTransform: { xNorm: 0.5, yNorm: 0.42, scale: 0.85, mirrorX: false },
+      activeSegmentId: 'seg-left-arm',
+      lockedSegmentIds: ['seg-torso'],
+      isPoseLocked: false,
+      occludedSegmentIds: ['seg-right-arm'],
+    },
+    config: { horizon: { fadeStartDeg: 14, hideDeg: 22 } },
+    options: { showGrid: true, guidanceHidden: false },
+  });
+
+  // 5 segments × 2 passes (Double-Stroke) = 10 strokes
+  assert.equal(drawn.length, 10);
+
+  // The occluded seg-right-arm main pass must use occludedColor (faint), not active/error color
+  const rightArmDraws = drawn.filter((d) => d.segId === 'seg-right-arm');
+  assert.equal(rightArmDraws.length, 2);
+  assert.equal(
+    rightArmDraws[1].strokeStyle,
+    DEFAULT_UI_CONFIG.poseOverlay.occludedColor,
+    'Occluded segment main pass must use occludedColor'
+  );
+
+  // Verify ZERO text drawing calls
+  const textCalls = ctx.calls.filter((c) => c.op === 'fillText' || c.op === 'strokeText');
+  assert.equal(textCalls.length, 0);
+});
+
 test('createCanvasRenderer draws Double-Stroke pose overlay with ZERO text calls and respects guidanceHidden', async () => {
   const svgSample = fs.readFileSync(
     new URL('../public/assets/poses/portrait_half_stand_45.svg', import.meta.url),

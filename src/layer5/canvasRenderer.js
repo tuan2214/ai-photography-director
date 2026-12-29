@@ -76,6 +76,11 @@ export const DEFAULT_UI_CONFIG = Object.freeze({
     lockFlashDurationMs: 450,
     swipeMinDxPx: 48,
     swipeMaxDyRatio: 0.75,
+    occludedColor: 'rgba(255, 255, 255, 0.35)',
+    occludedAlpha: 0.45,
+    occludedLineWidthPx: 2.0,
+    occludedDashLengthPx: 10,
+    occludedDashGapPx: 6,
   },
   blindTest: {
     targetPairs: 200,
@@ -263,9 +268,13 @@ export function classifySegmentStyle(
   const lockedList = Array.isArray(poseFeedback?.lockedSegmentIds)
     ? poseFeedback.lockedSegmentIds
     : [];
+  const occludedList = Array.isArray(poseFeedback?.occludedSegmentIds)
+    ? poseFeedback.occludedSegmentIds
+    : [];
   const isPoseLocked = Boolean(poseFeedback?.isPoseLocked);
   const isActive = !isPoseLocked && !poseFeedback?.fallbackStatic && poseFeedback?.activeSegmentId === segmentId;
   const isLocked = !poseFeedback?.fallbackStatic && lockedList.includes(segmentId);
+  const isOccluded = !poseFeedback?.fallbackStatic && occludedList.includes(segmentId);
   const t = Number.isFinite(timestampMs) ? timestampMs : 0;
 
   if (isPoseLocked) {
@@ -283,6 +292,21 @@ export function classifySegmentStyle(
       shadowBlur: p.poseLockedGlowBlur * (minFactor + flash * (1 - minFactor)),
       shadowGlowColor: p.poseLockedGlowColor,
       dashPattern: [],
+      dashOffset: 0,
+    };
+  }
+
+  if (isOccluded) {
+    return {
+      state: 'occluded',
+      shadowStyle: p.shadowColor,
+      shadowWidthPx: p.occludedLineWidthPx + p.shadowExtraPx,
+      strokeStyle: p.occludedColor,
+      lineWidthPx: p.occludedLineWidthPx,
+      alpha: p.occludedAlpha ?? 0.5,
+      shadowBlur: 0,
+      shadowGlowColor: 'transparent',
+      dashPattern: [p.occludedDashLengthPx, p.occludedDashGapPx],
       dashOffset: 0,
     };
   }
@@ -595,7 +619,7 @@ export function createCanvasRenderer({
         style: classifySegmentStyle(segId, poseFeedback, timestamp, cfg, flashProgress),
       }))
       .sort((a, b) => {
-        const rank = { idle: 0, locked: 1, pose_locked: 2, active: 3 };
+        const rank = { idle: 0, occluded: 0, locked: 1, pose_locked: 2, active: 3 };
         return (rank[a.style.state] ?? 0) - (rank[b.style.state] ?? 0);
       });
 

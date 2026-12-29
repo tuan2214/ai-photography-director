@@ -12,9 +12,9 @@ const posesFile = JSON.parse(
 );
 const publicDir = path.resolve(new URL('../public', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 
-test('public/poses.config.json contains 8 unique poses passing Schema 14.5a', () => {
+test('public/poses.config.json contains 10 unique poses passing Schema 14.5a', () => {
   assert.ok(Array.isArray(posesFile.poses), 'poses must be an array');
-  assert.equal(posesFile.poses.length, 8);
+  assert.equal(posesFile.poses.length, 10);
 
   const ids = new Set();
   for (const pose of posesFile.poses) {
@@ -24,9 +24,23 @@ test('public/poses.config.json contains 8 unique poses passing Schema 14.5a', ()
     assert.ok(!ids.has(pose.id), `Duplicate pose id: ${pose.id}`);
     ids.add(pose.id);
   }
+
+  const halfBehindHead = posesFile.poses.find((p) => p.id === 'portrait_half_stand_hand_behind_head');
+  assert.ok(halfBehindHead, 'portrait_half_stand_hand_behind_head must be declared');
+  assert.deepEqual(halfBehindHead.compatible.frameScale, ['half_body']);
+  assert.equal(halfBehindHead.occlusionAllowed, true);
+  assert.deepEqual(halfBehindHead.occludedJoints, ['right_wrist']);
+  assert.equal(typeof halfBehindHead.fallbackRule, 'string');
+  assert.ok(halfBehindHead.fallbackRule.length > 0);
+
+  const sitCrossLeg = posesFile.poses.find((p) => p.id === 'portrait_full_sit_stairs_cross_leg');
+  assert.ok(sitCrossLeg, 'portrait_full_sit_stairs_cross_leg must be declared');
+  assert.deepEqual(sitCrossLeg.compatible.frameScale, ['full_body']);
+  assert.deepEqual(sitCrossLeg.compatible.postureBase, ['sitting']);
+  assert.equal(sitCrossLeg.legModel, 'hip_knee_foot_ref');
 });
 
-test('all 8 Huawei-style SVG files satisfy Spec §14.6 constraints', () => {
+test('all 10 Huawei-style SVG files satisfy Spec §14.6 constraints', () => {
   for (const pose of posesFile.poses) {
     const rel = pose.svgFile.replace(/^\/+/, '');
     const fullPath = path.join(publicDir, rel);

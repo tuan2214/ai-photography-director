@@ -62,7 +62,12 @@
     "dashFlowPxPerMs": 0.045,
     "lockFlashDurationMs": 450,
     "swipeMinDxPx": 48,
-    "swipeMaxDyRatio": 0.75
+    "swipeMaxDyRatio": 0.75,
+    "occludedColor": "rgba(255, 255, 255, 0.35)",
+    "occludedAlpha": 0.45,
+    "occludedLineWidthPx": 2.0,
+    "occludedDashLengthPx": 10,
+    "occludedDashGapPx": 6
   },
   "blindTest": {
     "targetPairs": 200,
