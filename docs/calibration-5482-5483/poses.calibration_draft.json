@@ -1,0 +1,1667 @@
+{
+  "version": "0.5.0-draft",
+  "schema": "unified-pose-config-v1 (Spec_001 §14.5a + Spec_002 §2.2 & §3.4)",
+  "poses": [
+    {
+      "id": "draft_hands_behind_head_01",
+      "name": "Hai tay ra sau đầu (ngược sáng)",
+      "svgFile": "/assets/poses/draft_hands_behind_head_01.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": [
+          "rear",
+          "front_tripod"
+        ],
+        "frameScale": [
+          "full_body",
+          "half_body"
+        ],
+        "cameraAngleGroup": [
+          "eye"
+        ],
+        "postureBase": [
+          "standing"
+        ]
+      },
+      "scaleAxis": "body_height",
+      "anchorNorm": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "occlusionAllowed": true,
+      "occludedJoints": [
+        "left_wrist",
+        "right_wrist"
+      ],
+      "sceneTags": [
+        "indoor",
+        "backlit_art"
+      ],
+      "lightingTags": [
+        "backlight"
+      ],
+      "layoutHint": "Giữ khoảng đầu thoáng, mở đều hai khuỷu sang ngang. Khi cổ tay khuất sau đầu, dùng góc cánh tay trên (shoulder -> elbow).",
+      "sourceVideo": "IMG_5482.MOV@8.5-9s",
+      "calibrationMeta": {
+        "sampleCountFull": 2,
+        "sampleCountLite": 2,
+        "kneeHeightDiffNorm": "avg_thigh_length",
+        "multiAngleNote": "Only eye-level recordings available (5482/5483). low and high cameraAngleGroup ranges require future calibration videos.",
+        "notes": "MediaPipe retains v=0.73-0.76 on wrists even when occluded behind head at t=8.5-9.0s; fallbackRule (upper_arm_angle) is declared explicitly."
+      },
+      "segments": [
+        {
+          "id": "seg-torso",
+          "priority": 1,
+          "rule": "shoulder_yaw_deg",
+          "range": [
+            42,
+            53
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              42,
+              53
+            ]
+          }
+        },
+        {
+          "id": "seg-left-arm",
+          "priority": 2,
+          "rule": "left_elbow_angle",
+          "range": [
+            47,
+            63
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              47,
+              63
+            ]
+          },
+          "fallbackRule": "left_upper_arm_angle",
+          "fallbackRange": [
+            103,
+            136
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              103,
+              136
+            ]
+          },
+          "occludedJoints": [
+            "left_wrist"
+          ]
+        },
+        {
+          "id": "seg-right-arm",
+          "priority": 2,
+          "rule": "right_elbow_angle",
+          "range": [
+            44,
+            57
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              44,
+              57
+            ]
+          },
+          "fallbackRule": "right_upper_arm_angle",
+          "fallbackRange": [
+            114,
+            134
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              114,
+              134
+            ]
+          },
+          "occludedJoints": [
+            "right_wrist"
+          ]
+        },
+        {
+          "id": "seg-head",
+          "priority": 4,
+          "rule": "head_tilt_deg",
+          "range": [
+            -8,
+            3
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              -8,
+              3
+            ]
+          }
+        },
+        {
+          "id": "seg-legs",
+          "priority": 3,
+          "legModel": "hip_knee_foot_ref",
+          "rules": [
+            {
+              "rule": "left_thigh_angle",
+              "range": [
+                0,
+                9
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  9
+                ]
+              }
+            },
+            {
+              "rule": "right_thigh_angle",
+              "range": [
+                0,
+                8
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  8
+                ]
+              }
+            },
+            {
+              "rule": "knee_height_diff",
+              "range": [
+                0.017,
+                0.023
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0.017,
+                  0.023
+                ]
+              }
+            },
+            {
+              "rule": "left_lower_leg_angle",
+              "range": [
+                4,
+                16
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  4,
+                  16
+                ]
+              }
+            },
+            {
+              "rule": "right_lower_leg_angle",
+              "range": [
+                -12,
+                -1
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -12,
+                  -1
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "status": "draft"
+    },
+    {
+      "id": "draft_hands_behind_back_01",
+      "name": "Hai tay ra sau lưng",
+      "svgFile": "/assets/poses/draft_hands_behind_back_01.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": [
+          "rear",
+          "front_tripod"
+        ],
+        "frameScale": [
+          "full_body",
+          "half_body"
+        ],
+        "cameraAngleGroup": [
+          "eye"
+        ],
+        "postureBase": [
+          "standing"
+        ]
+      },
+      "scaleAxis": "body_height",
+      "anchorNorm": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "occlusionAllowed": true,
+      "occludedJoints": [
+        "left_wrist",
+        "right_wrist"
+      ],
+      "sceneTags": [
+        "indoor",
+        "backlit_art"
+      ],
+      "lightingTags": [
+        "backlight"
+      ],
+      "layoutHint": "Vai mở tự nhiên, hai tay đặt sau lưng hoặc thắt lưng; dùng fallbackRule góc cánh tay trên khi cổ tay bị thân che.",
+      "sourceVideo": "IMG_5482.MOV@25.5-27s",
+      "calibrationMeta": {
+        "sampleCountFull": 4,
+        "sampleCountLite": 4,
+        "kneeHeightDiffNorm": "avg_thigh_length",
+        "multiAngleNote": "Only eye-level recordings available (5482/5483). low and high cameraAngleGroup ranges require future calibration videos.",
+        "notes": "Clean front-facing hands-behind-back hold (5482 t=25.5-27.0s, 4 frames @ 2 FPS). Secondary side-turn transition at 28.0-30.5s excluded from core envelope."
+      },
+      "segments": [
+        {
+          "id": "seg-torso",
+          "priority": 1,
+          "rule": "shoulder_yaw_deg",
+          "range": [
+            27,
+            41
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              27,
+              41
+            ]
+          }
+        },
+        {
+          "id": "seg-left-arm",
+          "priority": 2,
+          "rule": "left_elbow_angle",
+          "range": [
+            90,
+            108
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              90,
+              108
+            ]
+          },
+          "fallbackRule": "left_upper_arm_angle",
+          "fallbackRange": [
+            25,
+            37
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              25,
+              37
+            ]
+          },
+          "occludedJoints": [
+            "left_wrist"
+          ]
+        },
+        {
+          "id": "seg-right-arm",
+          "priority": 2,
+          "rule": "right_elbow_angle",
+          "range": [
+            96,
+            113
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              96,
+              113
+            ]
+          },
+          "fallbackRule": "right_upper_arm_angle",
+          "fallbackRange": [
+            25,
+            39
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              25,
+              39
+            ]
+          },
+          "occludedJoints": [
+            "right_wrist"
+          ]
+        },
+        {
+          "id": "seg-head",
+          "priority": 4,
+          "rule": "head_tilt_deg",
+          "range": [
+            -11,
+            4
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              -11,
+              4
+            ]
+          }
+        },
+        {
+          "id": "seg-legs",
+          "priority": 3,
+          "legModel": "hip_knee_foot_ref",
+          "rules": [
+            {
+              "rule": "left_thigh_angle",
+              "range": [
+                0,
+                9
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  9
+                ]
+              }
+            },
+            {
+              "rule": "right_thigh_angle",
+              "range": [
+                0,
+                7
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  7
+                ]
+              }
+            },
+            {
+              "rule": "knee_height_diff",
+              "range": [
+                0.017,
+                0.028
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0.017,
+                  0.028
+                ]
+              }
+            },
+            {
+              "rule": "left_lower_leg_angle",
+              "range": [
+                -10,
+                2
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -10,
+                  2
+                ]
+              }
+            },
+            {
+              "rule": "right_lower_leg_angle",
+              "range": [
+                -7,
+                5
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -7,
+                  5
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "status": "draft"
+    },
+    {
+      "id": "draft_side_profile_occluded_01",
+      "name": "Nghiêng người (tay xa bị che)",
+      "svgFile": "/assets/poses/draft_side_profile_occluded_01.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": [
+          "rear",
+          "front_tripod"
+        ],
+        "frameScale": [
+          "full_body",
+          "half_body"
+        ],
+        "cameraAngleGroup": [
+          "eye"
+        ],
+        "postureBase": [
+          "standing"
+        ]
+      },
+      "scaleAxis": "body_height",
+      "anchorNorm": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "occlusionAllowed": true,
+      "occludedJoints": [
+        "right_elbow",
+        "right_wrist",
+        "right_knee"
+      ],
+      "sceneTags": [
+        "indoor",
+        "backlit_art"
+      ],
+      "lightingTags": [
+        "backlight"
+      ],
+      "layoutHint": "Xoay thân nghiêng ~90°, ưu tiên căn trục thân và tay gần camera; tay xa và gối xa bị che chuyển nét đứt mờ không phạt lỗi.",
+      "sourceVideo": "IMG_5482.MOV@34-36s",
+      "calibrationMeta": {
+        "sampleCountFull": 5,
+        "sampleCountLite": 5,
+        "kneeHeightDiffNorm": "avg_thigh_length",
+        "multiAngleNote": "Only eye-level recordings available (5482/5483). low and high cameraAngleGroup ranges require future calibration videos.",
+        "notes": "Real MediaPipe occlusion! right_elbow v=0.26-0.38, right_wrist v=0.31-0.44, right_knee v=0.33-0.41, right_ankle v=0.40-0.48 while right_heel/foot_index remain 0.51-0.60."
+      },
+      "segments": [
+        {
+          "id": "seg-torso",
+          "priority": 1,
+          "rule": "shoulder_yaw_deg",
+          "range": [
+            75,
+            90
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              75,
+              90
+            ]
+          }
+        },
+        {
+          "id": "seg-left-arm",
+          "priority": 2,
+          "rule": "left_elbow_angle",
+          "range": [
+            87,
+            104
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              87,
+              104
+            ]
+          },
+          "fallbackRule": "left_upper_arm_angle",
+          "fallbackRange": [
+            68,
+            93
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              68,
+              93
+            ]
+          }
+        },
+        {
+          "id": "seg-right-arm",
+          "priority": 2,
+          "rule": "right_elbow_angle",
+          "range": [
+            0,
+            180
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              0,
+              180
+            ]
+          },
+          "fallbackRule": "right_upper_arm_angle",
+          "fallbackRange": [
+            0,
+            180
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              0,
+              180
+            ]
+          },
+          "occludedJoints": [
+            "right_elbow",
+            "right_wrist"
+          ]
+        },
+        {
+          "id": "seg-head",
+          "priority": 4,
+          "rule": "head_tilt_deg",
+          "range": [
+            -17,
+            7
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              -17,
+              7
+            ]
+          }
+        },
+        {
+          "id": "seg-legs",
+          "priority": 3,
+          "legModel": "hip_knee_foot_ref",
+          "rules": [
+            {
+              "rule": "left_thigh_angle",
+              "range": [
+                0,
+                8
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  8
+                ]
+              }
+            },
+            {
+              "rule": "right_thigh_angle",
+              "range": [
+                0,
+                30
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  30
+                ]
+              }
+            },
+            {
+              "rule": "knee_height_diff",
+              "range": [
+                0,
+                0.15
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  0.15
+                ]
+              }
+            },
+            {
+              "rule": "left_lower_leg_angle",
+              "range": [
+                4,
+                16
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  4,
+                  16
+                ]
+              }
+            },
+            {
+              "rule": "right_lower_leg_angle",
+              "range": [
+                -20,
+                20
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -20,
+                  20
+                ]
+              }
+            }
+          ],
+          "occludedJoints": [
+            "right_knee"
+          ]
+        }
+      ],
+      "status": "draft"
+    },
+    {
+      "id": "draft_crossed_arms_front_01",
+      "name": "Khoanh / gấp tay trước ngực & vắt chân",
+      "svgFile": "/assets/poses/draft_crossed_arms_front_01.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": [
+          "rear",
+          "front_tripod"
+        ],
+        "frameScale": [
+          "full_body",
+          "half_body"
+        ],
+        "cameraAngleGroup": [
+          "eye"
+        ],
+        "postureBase": [
+          "standing"
+        ]
+      },
+      "scaleAxis": "body_height",
+      "anchorNorm": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "occlusionAllowed": true,
+      "occludedJoints": [
+        "right_wrist",
+        "left_wrist"
+      ],
+      "sceneTags": [
+        "indoor"
+      ],
+      "lightingTags": [
+        "front",
+        "even"
+      ],
+      "layoutHint": "Tay gấp ngang ngực tự nhiên, có thể kết hợp vắt chân nhẹ. (Lưu ý: 5482 t=41.5-42.5s là dáng bất đối xứng 1 tay nâng cao cạnh mặt + 1 tay gấp ngang ngực, được ghi chú tách riêng trong envelope.)",
+      "sourceVideo": "IMG_5483.MOV@54-56s",
+      "calibrationMeta": {
+        "sampleCountFull": 5,
+        "sampleCountLite": 5,
+        "kneeHeightDiffNorm": "avg_thigh_length",
+        "multiAngleNote": "Only eye-level recordings available (5482/5483). low and high cameraAngleGroup ranges require future calibration videos.",
+        "notes": "Visually verified 5483 t=54.0-56.0s shows crossed/folded arm + crossed legs; 5482 t=41.5-42.5s is asymmetric (left elbow raised beside head, right arm across chest) so kept as side-reference note rather than mixing opposite poses."
+      },
+      "segments": [
+        {
+          "id": "seg-torso",
+          "priority": 1,
+          "rule": "shoulder_yaw_deg",
+          "range": [
+            31,
+            48
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              31,
+              48
+            ]
+          }
+        },
+        {
+          "id": "seg-left-arm",
+          "priority": 2,
+          "rule": "left_elbow_angle",
+          "range": [
+            127,
+            180
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              127,
+              180
+            ]
+          },
+          "fallbackRule": "left_upper_arm_angle",
+          "fallbackRange": [
+            7,
+            23
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              7,
+              23
+            ]
+          },
+          "occludedJoints": [
+            "left_wrist"
+          ]
+        },
+        {
+          "id": "seg-right-arm",
+          "priority": 2,
+          "rule": "right_elbow_angle",
+          "range": [
+            90,
+            119
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              90,
+              119
+            ]
+          },
+          "fallbackRule": "right_upper_arm_angle",
+          "fallbackRange": [
+            0,
+            20
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              0,
+              20
+            ]
+          },
+          "occludedJoints": [
+            "right_wrist"
+          ]
+        },
+        {
+          "id": "seg-head",
+          "priority": 4,
+          "rule": "head_tilt_deg",
+          "range": [
+            0,
+            20
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              0,
+              20
+            ]
+          }
+        },
+        {
+          "id": "seg-legs",
+          "priority": 3,
+          "legModel": "hip_knee_foot_ref",
+          "rules": [
+            {
+              "rule": "left_thigh_angle",
+              "range": [
+                2,
+                16
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  2,
+                  16
+                ]
+              }
+            },
+            {
+              "rule": "right_thigh_angle",
+              "range": [
+                0,
+                12
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  12
+                ]
+              }
+            },
+            {
+              "rule": "knee_height_diff",
+              "range": [
+                0.022,
+                0.054
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0.022,
+                  0.054
+                ]
+              }
+            },
+            {
+              "rule": "left_lower_leg_angle",
+              "range": [
+                -10,
+                8
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -10,
+                  8
+                ]
+              }
+            },
+            {
+              "rule": "right_lower_leg_angle",
+              "range": [
+                15,
+                29
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  15,
+                  29
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "status": "draft"
+    },
+    {
+      "id": "draft_rear_facing_occluded_01",
+      "name": "Quay lưng (tay giơ sau gáy/vai)",
+      "svgFile": "/assets/poses/draft_rear_facing_occluded_01.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": [
+          "rear",
+          "front_tripod"
+        ],
+        "frameScale": [
+          "full_body",
+          "half_body"
+        ],
+        "cameraAngleGroup": [
+          "eye"
+        ],
+        "postureBase": [
+          "standing"
+        ]
+      },
+      "scaleAxis": "body_height",
+      "anchorNorm": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "occlusionAllowed": true,
+      "occludedJoints": [
+        "left_wrist",
+        "right_wrist"
+      ],
+      "sceneTags": [
+        "indoor"
+      ],
+      "lightingTags": [
+        "front",
+        "even"
+      ],
+      "layoutHint": "Quay lưng về phía camera, giữ vai cân và hai khuỷu mở ngang. Cổ tay khuất phía trước được thay bằng góc cánh tay trên (fallbackRule).",
+      "sourceVideo": "IMG_5483.MOV@31.5-35.5s",
+      "calibrationMeta": {
+        "sampleCountFull": 9,
+        "sampleCountLite": 9,
+        "kneeHeightDiffNorm": "avg_thigh_length",
+        "multiAngleNote": "Only eye-level recordings available (5482/5483). low and high cameraAngleGroup ranges require future calibration videos.",
+        "notes": "At 5483 t=33.0-35.5s, FULL elbow angle collapses to 3-34 deg despite v=0.55-0.92 while LITE drops wrist v<0.40; upper-arm angle stays rock steady (~77-96 deg)."
+      },
+      "segments": [
+        {
+          "id": "seg-torso",
+          "priority": 1,
+          "rule": "shoulder_yaw_deg",
+          "range": [
+            21,
+            36
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              21,
+              36
+            ]
+          }
+        },
+        {
+          "id": "seg-left-arm",
+          "priority": 2,
+          "rule": "left_elbow_angle",
+          "range": [
+            0,
+            87
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              0,
+              87
+            ]
+          },
+          "fallbackRule": "left_upper_arm_angle",
+          "fallbackRange": [
+            74,
+            97
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              74,
+              97
+            ]
+          },
+          "occludedJoints": [
+            "left_wrist"
+          ]
+        },
+        {
+          "id": "seg-right-arm",
+          "priority": 2,
+          "rule": "right_elbow_angle",
+          "range": [
+            0,
+            105
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              0,
+              105
+            ]
+          },
+          "fallbackRule": "right_upper_arm_angle",
+          "fallbackRange": [
+            71,
+            102
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              71,
+              102
+            ]
+          },
+          "occludedJoints": [
+            "right_wrist"
+          ]
+        },
+        {
+          "id": "seg-head",
+          "priority": 4,
+          "rule": "head_tilt_deg",
+          "range": [
+            -12,
+            8
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              -12,
+              8
+            ]
+          }
+        },
+        {
+          "id": "seg-legs",
+          "priority": 3,
+          "legModel": "hip_knee_foot_ref",
+          "rules": [
+            {
+              "rule": "left_thigh_angle",
+              "range": [
+                4,
+                15
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  4,
+                  15
+                ]
+              }
+            },
+            {
+              "rule": "right_thigh_angle",
+              "range": [
+                0,
+                13
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  13
+                ]
+              }
+            },
+            {
+              "rule": "knee_height_diff",
+              "range": [
+                0.013,
+                0.041
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0.013,
+                  0.041
+                ]
+              }
+            },
+            {
+              "rule": "left_lower_leg_angle",
+              "range": [
+                -13,
+                0
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -13,
+                  0
+                ]
+              }
+            },
+            {
+              "rule": "right_lower_leg_angle",
+              "range": [
+                -3,
+                20
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -3,
+                  20
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "status": "draft"
+    },
+    {
+      "id": "draft_raised_knee_step_01",
+      "name": "Nhấc gối / bước bậc cầu thang",
+      "svgFile": "/assets/poses/draft_raised_knee_step_01.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": [
+          "rear",
+          "front_tripod"
+        ],
+        "frameScale": [
+          "full_body"
+        ],
+        "cameraAngleGroup": [
+          "eye"
+        ],
+        "postureBase": [
+          "standing"
+        ]
+      },
+      "scaleAxis": "body_height",
+      "anchorNorm": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "occlusionAllowed": false,
+      "occludedJoints": [],
+      "sceneTags": [
+        "indoor",
+        "backlit_art"
+      ],
+      "lightingTags": [
+        "backlight"
+      ],
+      "layoutHint": "Giữ nguyên cả bàn chân trụ và mũi bàn chân nhấc trong khung; đo đùi & knee_height_diff thay vì phụ thuộc cổ chân.",
+      "sourceVideo": "IMG_5482.MOV@58.5-60s",
+      "calibrationMeta": {
+        "sampleCountFull": 4,
+        "sampleCountLite": 4,
+        "kneeHeightDiffNorm": "avg_thigh_length",
+        "multiAngleNote": "Only eye-level recordings available (5482/5483). low and high cameraAngleGroup ranges require future calibration videos.",
+        "notes": "5482 t=58.5-60.0s (side-angled raised left knee, stairs-like step). Also see brief front knee lift at 5482 t=53.5s (#107). NOTE: LITE collapses raised knee at t=60.0s; FULL is accurate."
+      },
+      "segments": [
+        {
+          "id": "seg-torso",
+          "priority": 1,
+          "rule": "shoulder_yaw_deg",
+          "range": [
+            52,
+            74
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              52,
+              74
+            ]
+          }
+        },
+        {
+          "id": "seg-left-arm",
+          "priority": 2,
+          "rule": "left_elbow_angle",
+          "range": [
+            136,
+            153
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              136,
+              153
+            ]
+          },
+          "fallbackRule": "left_upper_arm_angle",
+          "fallbackRange": [
+            0,
+            20
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              0,
+              20
+            ]
+          }
+        },
+        {
+          "id": "seg-right-arm",
+          "priority": 2,
+          "rule": "right_elbow_angle",
+          "range": [
+            146,
+            167
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              146,
+              167
+            ]
+          },
+          "fallbackRule": "right_upper_arm_angle",
+          "fallbackRange": [
+            4,
+            21
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              4,
+              21
+            ]
+          }
+        },
+        {
+          "id": "seg-head",
+          "priority": 4,
+          "rule": "head_tilt_deg",
+          "range": [
+            1,
+            24
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              1,
+              24
+            ]
+          }
+        },
+        {
+          "id": "seg-legs",
+          "priority": 3,
+          "legModel": "hip_knee_foot_ref",
+          "rules": [
+            {
+              "rule": "left_thigh_angle",
+              "range": [
+                54,
+                96
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  54,
+                  96
+                ]
+              }
+            },
+            {
+              "rule": "right_thigh_angle",
+              "range": [
+                0,
+                9
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  9
+                ]
+              }
+            },
+            {
+              "rule": "knee_height_diff",
+              "range": [
+                0.862,
+                1.307
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0.862,
+                  1.307
+                ]
+              }
+            },
+            {
+              "rule": "left_lower_leg_angle",
+              "range": [
+                -32,
+                33
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -32,
+                  33
+                ]
+              }
+            },
+            {
+              "rule": "right_lower_leg_angle",
+              "range": [
+                3,
+                19
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  3,
+                  19
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "status": "draft"
+    },
+    {
+      "id": "draft_side_kick_lunge_01",
+      "name": "Đá chân ngang / bước nghiêng mở đùi",
+      "svgFile": "/assets/poses/draft_side_kick_lunge_01.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": [
+          "rear",
+          "front_tripod"
+        ],
+        "frameScale": [
+          "full_body"
+        ],
+        "cameraAngleGroup": [
+          "eye"
+        ],
+        "postureBase": [
+          "standing"
+        ]
+      },
+      "scaleAxis": "body_height",
+      "anchorNorm": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "occlusionAllowed": false,
+      "occludedJoints": [],
+      "sceneTags": [
+        "indoor",
+        "backlit_art"
+      ],
+      "lightingTags": [
+        "backlight",
+        "front"
+      ],
+      "layoutHint": "Chừa khoảng trống phía chân đá/bước ra ngoài để tránh cắt mũi bàn chân ở rìa khung; ưu tiên foot_ref (foot_index/heel).",
+      "sourceVideo": "IMG_5482.MOV@56-57.5s",
+      "calibrationMeta": {
+        "sampleCountFull": 4,
+        "sampleCountLite": 4,
+        "kneeHeightDiffNorm": "avg_thigh_length",
+        "multiAngleNote": "Only eye-level recordings available (5482/5483). low and high cameraAngleGroup ranges require future calibration videos.",
+        "notes": "Core envelope extracted from 5482 t=56.0-57.5s high side kick (right leg) with separate metadata stats for 5483 t=13.5-15.0s (right lunge/step) and t=16.0-18.0s (left lunge/step)."
+      },
+      "segments": [
+        {
+          "id": "seg-torso",
+          "priority": 1,
+          "rule": "shoulder_yaw_deg",
+          "range": [
+            40,
+            61
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              40,
+              61
+            ]
+          }
+        },
+        {
+          "id": "seg-left-arm",
+          "priority": 2,
+          "rule": "left_elbow_angle",
+          "range": [
+            148,
+            173
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              148,
+              173
+            ]
+          },
+          "fallbackRule": "left_upper_arm_angle",
+          "fallbackRange": [
+            0,
+            16
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              0,
+              16
+            ]
+          }
+        },
+        {
+          "id": "seg-right-arm",
+          "priority": 2,
+          "rule": "right_elbow_angle",
+          "range": [
+            107,
+            141
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              107,
+              141
+            ]
+          },
+          "fallbackRule": "right_upper_arm_angle",
+          "fallbackRange": [
+            6,
+            20
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              6,
+              20
+            ]
+          }
+        },
+        {
+          "id": "seg-head",
+          "priority": 4,
+          "rule": "head_tilt_deg",
+          "range": [
+            -7,
+            11
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              -7,
+              11
+            ]
+          }
+        },
+        {
+          "id": "seg-legs",
+          "priority": 3,
+          "legModel": "hip_knee_foot_ref",
+          "rules": [
+            {
+              "rule": "left_thigh_angle",
+              "range": [
+                0,
+                12
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  12
+                ]
+              }
+            },
+            {
+              "rule": "right_thigh_angle",
+              "range": [
+                59,
+                106
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  59,
+                  106
+                ]
+              }
+            },
+            {
+              "rule": "knee_height_diff",
+              "range": [
+                0.894,
+                1.466
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0.894,
+                  1.466
+                ]
+              }
+            },
+            {
+              "rule": "left_lower_leg_angle",
+              "range": [
+                -15,
+                0
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -15,
+                  0
+                ]
+              }
+            },
+            {
+              "rule": "right_lower_leg_angle",
+              "range": [
+                -68,
+                21
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -68,
+                  21
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "status": "draft"
+    },
+    {
+      "id": "draft_crossed_legs_01",
+      "name": "Vắt chân chéo đứng",
+      "svgFile": "/assets/poses/draft_crossed_legs_01.svg",
+      "viewBox": "0 0 1000 1000",
+      "compatible": {
+        "cameraMode": [
+          "rear",
+          "front_tripod"
+        ],
+        "frameScale": [
+          "full_body"
+        ],
+        "cameraAngleGroup": [
+          "eye"
+        ],
+        "postureBase": [
+          "standing"
+        ]
+      },
+      "scaleAxis": "body_height",
+      "anchorNorm": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "occlusionAllowed": true,
+      "occludedJoints": [],
+      "sceneTags": [
+        "indoor"
+      ],
+      "lightingTags": [
+        "front",
+        "even"
+      ],
+      "layoutHint": "Vắt nhẹ chân trước qua chân trụ, giữ thân thẳng; nếu cổ chân sát nhau gây rối trái/phải, giữ đoạn cẳng chân ở chế độ tham khảo mềm.",
+      "sourceVideo": "IMG_5483.MOV@51-56s; IMG_5483.MOV@57.5-60s",
+      "calibrationMeta": {
+        "sampleCountFull": 17,
+        "sampleCountLite": 17,
+        "kneeHeightDiffNorm": "avg_thigh_length",
+        "multiAngleNote": "Only eye-level recordings available (5482/5483). low and high cameraAngleGroup ranges require future calibration videos.",
+        "notes": "Authentic sustained leg-cross hold (hipDx steady positive, ankleDx negative across consecutive frames, healthy shin/thigh ratio). Excludes transient swap frames #121 (60.5s) and #128 (64.0s)."
+      },
+      "segments": [
+        {
+          "id": "seg-torso",
+          "priority": 1,
+          "rule": "shoulder_yaw_deg",
+          "range": [
+            24,
+            48
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              24,
+              48
+            ]
+          }
+        },
+        {
+          "id": "seg-left-arm",
+          "priority": 2,
+          "rule": "left_elbow_angle",
+          "range": [
+            127,
+            180
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              127,
+              180
+            ]
+          },
+          "fallbackRule": "left_upper_arm_angle",
+          "fallbackRange": [
+            4,
+            23
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              4,
+              23
+            ]
+          }
+        },
+        {
+          "id": "seg-right-arm",
+          "priority": 2,
+          "rule": "right_elbow_angle",
+          "range": [
+            90,
+            180
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              90,
+              180
+            ]
+          },
+          "fallbackRule": "right_upper_arm_angle",
+          "fallbackRange": [
+            0,
+            34
+          ],
+          "fallbackRangesByAngleGroup": {
+            "eye": [
+              0,
+              34
+            ]
+          }
+        },
+        {
+          "id": "seg-head",
+          "priority": 4,
+          "rule": "head_tilt_deg",
+          "range": [
+            -3,
+            27
+          ],
+          "rangesByAngleGroup": {
+            "eye": [
+              -3,
+              27
+            ]
+          }
+        },
+        {
+          "id": "seg-legs",
+          "priority": 3,
+          "legModel": "hip_knee_foot_ref",
+          "rules": [
+            {
+              "rule": "left_thigh_angle",
+              "range": [
+                0,
+                17
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  17
+                ]
+              }
+            },
+            {
+              "rule": "right_thigh_angle",
+              "range": [
+                0,
+                12
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0,
+                  12
+                ]
+              }
+            },
+            {
+              "rule": "knee_height_diff",
+              "range": [
+                0.01,
+                0.108
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  0.01,
+                  0.108
+                ]
+              }
+            },
+            {
+              "rule": "left_lower_leg_angle",
+              "range": [
+                -28,
+                8
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -28,
+                  8
+                ]
+              }
+            },
+            {
+              "rule": "right_lower_leg_angle",
+              "range": [
+                -3,
+                32
+              ],
+              "rangesByAngleGroup": {
+                "eye": [
+                  -3,
+                  32
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "status": "draft"
+    }
+  ]
+}
