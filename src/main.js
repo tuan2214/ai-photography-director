@@ -585,6 +585,9 @@ function updateDebugPanel(snapshot) {
   } else {
     lines.push(`<div>MP: ${escapeHtml(state.subjectDetectorStatus)}</div>`);
   }
+  if (state.subjectDetectorError) {
+    lines.push(`<div style="color:#ffb4a2;word-break:break-word;">MP err: ${escapeHtml(state.subjectDetectorError)}</div>`);
+  }
 
   if (state.sceneDiagnostics) {
     const sd = state.sceneDiagnostics;

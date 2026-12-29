@@ -1581,6 +1581,7 @@ export class SubjectDetector {
       let createdFaceDet = null;
       let createdPose = null;
       let createdFace = null;
+      const loadErrors = [];
 
       try {
         const vision = await import('@mediapipe/tasks-vision');
@@ -1615,11 +1616,12 @@ export class SubjectDetector {
           const primaryDel = s.personDetectorDelegate || 'CPU';
           try {
             createdPerson = await tryPerson(primaryDel);
-          } catch {
+          } catch (e1) {
             try {
               createdPerson = await tryPerson(primaryDel === 'CPU' ? 'GPU' : 'CPU');
-            } catch {
+            } catch (e2) {
               createdPerson = null;
+              loadErrors.push(`ObjectDetector: ${e2?.message || e1?.message || String(e2)}`);
             }
           }
         }
@@ -1659,13 +1661,16 @@ export class SubjectDetector {
           const preferredDelegate = s.delegate || 'GPU';
           try {
             createdPose = await tryPose(preferredDelegate);
-          } catch {
+          } catch (e1) {
             if (preferredDelegate !== 'CPU') {
               try {
                 createdPose = await tryPose('CPU');
-              } catch {
+              } catch (e2) {
                 createdPose = null;
+                loadErrors.push(`PoseLandmarker: ${e2?.message || e1?.message || String(e2)}`);
               }
+            } else {
+              loadErrors.push(`PoseLandmarker: ${e1?.message || String(e1)}`);
             }
           }
         }
@@ -1697,7 +1702,8 @@ export class SubjectDetector {
         }
 
         if (!createdPerson && !createdPose) {
-          throw new Error('Không tải được model đếm người hoặc PoseLandmarker');
+          const detail = loadErrors.length > 0 ? ` (${loadErrors.join(' | ')})` : '';
+          throw new Error(`Không tải được model đếm người hoặc PoseLandmarker${detail}`);
         }
 
         if (myGen !== this._generation) {

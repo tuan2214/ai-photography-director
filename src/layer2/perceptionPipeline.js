@@ -606,9 +606,11 @@ export class PerceptionPipeline {
         })
       : null;
 
-    // Only forward indoor ceiling/horizon suppression on non-landscape person frames
+    // Only forward indoor ceiling/horizon suppression on portrait or non-landscape person frames
     const forwardIndoorPolicy =
-      rawLighting !== null && mode !== 'landscape' && (rawSubjects.personCount ?? 0) > 0;
+      rawLighting !== null &&
+      mode !== 'landscape' &&
+      (mode === 'portrait' || (rawSubjects.personCount ?? 0) > 0);
 
     // 3. Geometry (semantic scene segmentation + visual horizon + IMU fallback + steadiness timer)
     const aw = frameMeta?.analysisSize?.width;
