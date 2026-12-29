@@ -1519,6 +1519,23 @@ export function detectObjectiveFaceIssues({
 }
 
 /**
+ * Detect iOS WebKit or Safari where MediaPipe TFLite WebGL GPU delegate frequently aborts
+ * (`Aborted(). Build with -sASSERTIONS for more info.`) on canvas resize or multi-task load.
+ * @returns {boolean}
+ */
+function isSafariOrIOS() {
+  if (typeof navigator === 'undefined' || typeof navigator.userAgent !== 'string') return false;
+  const ua = navigator.userAgent;
+  const isIOS =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (typeof navigator.platform === 'string' &&
+      navigator.platform === 'MacIntel' &&
+      (navigator.maxTouchPoints ?? 0) > 1);
+  const isSafari = /Safari/i.test(ua) && !/Chrome|CriOS|FxiOS|Edg|OPR|Android/i.test(ua);
+  return isIOS || isSafari;
+}
+
+/**
  * Lazy-loaded MediaPipe Tasks Vision wrapper using a staggered single-model budget per tick:
  * - Stage A (`scan`): ObjectDetector (INT8 person) + FaceDetector (blaze_face_full_range)
  * - Stage B (`pose`): PoseLandmarker (lite, numPoses=1)
@@ -1549,6 +1566,14 @@ export class SubjectDetector {
     this.loadPromise = null;
     this.lastTimestampMs = -1;
     this._lastVideoTs = -1;
+    this._videoTsOrigin = null;
+    this._lastPoseVideoTs = 0;
+    this._lastFaceVideoTs = 0;
+    this._vision = null;
+    this._fileset = null;
+    this._poseDelegate = null;
+    this._faceMeshDelegate = null;
+    this._poseRecovering = false;
     this._prevPrimaryCenter = null;
     this._generation = 0;
     this._clearDetectionCaches();
@@ -1592,6 +1617,8 @@ export class SubjectDetector {
       let createdFaceDet = null;
       let createdPose = null;
       let createdFace = null;
+      let poseDelegateUsed = null;
+      let faceMeshDelegateUsed = null;
       const loadErrors = [];
 
       try {
@@ -1605,6 +1632,7 @@ export class SubjectDetector {
         } = vision;
         const fileset = await FilesetResolver.forVisionTasks(this.subjectsConfig.wasmBaseUrl);
         const s = this.subjectsConfig;
+        const preferCpuVideo = isSafariOrIOS();
 
         // 1. One-shot person + food scanner (INT8 EfficientDet-Lite0, CPU/XNNPACK preferred on Safari iOS)
         if (ObjectDetector && s.personModelUrl) {
@@ -1658,7 +1686,7 @@ export class SubjectDetector {
           }
         }
 
-        // 3. Lightweight single-person PoseLandmarker
+        // 3. Lightweight single-person PoseLandmarker (CPU/XNNPACK first on iOS/Safari to avoid WebGL WASM aborts)
         if (PoseLandmarker && s.poseModelUrl) {
           const tryPose = async (delegate) =>
             PoseLandmarker.createFromOptions(fileset, {
@@ -1669,13 +1697,15 @@ export class SubjectDetector {
               minPosePresenceConfidence: s.minPosePresenceConfidence,
               minTrackingConfidence: s.minTrackingConfidence,
             });
-          const preferredDelegate = s.delegate || 'GPU';
+          const preferredDelegate = preferCpuVideo ? 'CPU' : s.delegate || 'GPU';
           try {
             createdPose = await tryPose(preferredDelegate);
+            poseDelegateUsed = preferredDelegate;
           } catch (e1) {
             if (preferredDelegate !== 'CPU') {
               try {
                 createdPose = await tryPose('CPU');
+                poseDelegateUsed = 'CPU';
               } catch (e2) {
                 createdPose = null;
                 loadErrors.push(`PoseLandmarker: ${e2?.message || e1?.message || String(e2)}`);
@@ -1698,13 +1728,15 @@ export class SubjectDetector {
               minTrackingConfidence: s.minTrackingConfidence,
               outputFaceBlendshapes: true,
             });
-          const preferredDelegate = s.delegate || 'GPU';
+          const preferredDelegate = preferCpuVideo ? 'CPU' : s.delegate || 'GPU';
           try {
             createdFace = await tryFaceMesh(preferredDelegate);
+            faceMeshDelegateUsed = preferredDelegate;
           } catch {
             if (preferredDelegate !== 'CPU') {
               try {
                 createdFace = await tryFaceMesh('CPU');
+                faceMeshDelegateUsed = 'CPU';
               } catch {
                 createdFace = null;
               }
@@ -1725,10 +1757,15 @@ export class SubjectDetector {
           return false;
         }
 
+        this._vision = vision;
+        this._fileset = fileset;
         this.personDetector = createdPerson;
         this.faceDetector = createdFaceDet;
         this.poseLandmarker = createdPose;
         this.faceLandmarker = createdFace;
+        this._poseDelegate = poseDelegateUsed;
+        this._faceMeshDelegate = faceMeshDelegateUsed;
+        this._poseRecovering = false;
         this.status = 'ready';
         return true;
       } catch (err) {
@@ -1751,10 +1788,105 @@ export class SubjectDetector {
     return this.loadPromise;
   }
 
-  _nextVideoTs(ts) {
-    const safe = Number.isFinite(ts) && ts > this._lastVideoTs ? ts : this._lastVideoTs + 1;
-    this._lastVideoTs = safe;
+  /**
+   * Generate small, strictly-increasing relative integer timestamps (`>= 1`) per VIDEO task channel
+   * so MediaPipe WASM graphs never receive 13-digit epoch timestamps or cross-task collisions.
+   * @param {number} ts
+   * @param {'pose' | 'face'} [channel='pose']
+   */
+  _nextVideoTs(ts, channel = 'pose') {
+    if (Number.isFinite(ts) && this._videoTsOrigin === null) {
+      this._videoTsOrigin = ts;
+    }
+    const rel =
+      Number.isFinite(ts) && this._videoTsOrigin !== null
+        ? Math.max(1, Math.round(ts - this._videoTsOrigin) + 1)
+        : 1;
+    if (channel === 'face') {
+      const safe = rel > this._lastFaceVideoTs ? rel : this._lastFaceVideoTs + 1;
+      this._lastFaceVideoTs = safe;
+      this._lastVideoTs = Math.max(this._lastVideoTs, safe);
+      return safe;
+    }
+    const safe = rel > this._lastPoseVideoTs ? rel : this._lastPoseVideoTs + 1;
+    this._lastPoseVideoTs = safe;
+    this._lastVideoTs = Math.max(this._lastVideoTs, safe);
     return safe;
+  }
+
+  /**
+   * Isolate a single model runtime failure (e.g. WebGL/WASM `Aborted()` on iOS Safari)
+   * without tearing down healthy sibling detectors; auto-recover GPU PoseLandmarker onto CPU.
+   * @param {'personDetector' | 'faceDetector' | 'poseLandmarker' | 'faceLandmarker'} modelKey
+   * @param {unknown} err
+   */
+  _handleModelRuntimeError(modelKey, err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const broken = this[modelKey];
+    this[modelKey] = null;
+    try {
+      broken?.close?.();
+    } catch {
+      // ignore close errors after WASM abort
+    }
+
+    if (modelKey === 'personDetector') {
+      this._cachedPersonDetections = [];
+    } else if (modelKey === 'faceDetector') {
+      this._cachedFaceDetections = [];
+    } else if (modelKey === 'poseLandmarker') {
+      this._cachedPoseList = [];
+      if (this._poseDelegate === 'GPU' && !this._poseRecovering) {
+        this._recoverPoseOnCpu();
+      }
+    } else if (modelKey === 'faceLandmarker') {
+      this._cachedFaceMeshList = [];
+      this._cachedFaceBlendList = [];
+    }
+
+    if (!this.personDetector && !this.poseLandmarker && !this._poseRecovering) {
+      this.error = `${modelKey}: ${msg}`;
+      this.status = 'fallback';
+    }
+  }
+
+  _recoverPoseOnCpu() {
+    const PoseLandmarker = this._vision?.PoseLandmarker;
+    const fileset = this._fileset;
+    const s = this.subjectsConfig;
+    if (!PoseLandmarker || !fileset || !s?.poseModelUrl) return;
+    const myGen = this._generation;
+    this._poseRecovering = true;
+    PoseLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: s.poseModelUrl, delegate: 'CPU' },
+      runningMode: 'VIDEO',
+      numPoses: s.numPoses,
+      minPoseDetectionConfidence: s.minPoseDetectionConfidence,
+      minPosePresenceConfidence: s.minPosePresenceConfidence,
+      minTrackingConfidence: s.minTrackingConfidence,
+    })
+      .then((cpuPose) => {
+        if (myGen !== this._generation) {
+          cpuPose?.close?.();
+          return;
+        }
+        this.poseLandmarker = cpuPose;
+        this._poseDelegate = 'CPU';
+        this._lastPoseVideoTs = 0;
+        this._lastPoseMs = -Infinity;
+      })
+      .catch((recErr) => {
+        if (myGen !== this._generation) return;
+        if (!this.personDetector && !this.poseLandmarker) {
+          this.error = `poseLandmarker(CPU): ${recErr instanceof Error ? recErr.message : String(recErr)}`;
+          this.status = 'fallback';
+        }
+      })
+      .finally(() => {
+        if (myGen === this._generation) {
+          this._poseRecovering = false;
+        }
+      });
   }
 
   /**
@@ -1809,8 +1941,12 @@ export class SubjectDetector {
             safeTs - this._lastFoodScanMs >= s.foodScanIntervalMs);
 
         if (foodScanDue) {
-          const pRes = this.personDetector.detect(imageSource);
-          this._cachedPersonDetections = Array.isArray(pRes?.detections) ? pRes.detections : [];
+          try {
+            const pRes = this.personDetector.detect(imageSource);
+            this._cachedPersonDetections = Array.isArray(pRes?.detections) ? pRes.detections : [];
+          } catch (err) {
+            this._handleModelRuntimeError('personDetector', err);
+          }
           this._cachedFaceDetections = [];
           this._cachedPoseList = [];
           this._cachedFaceMeshList = [];
@@ -1895,8 +2031,12 @@ export class SubjectDetector {
             safeTs - this._lastLandscapeScanMs >= s.landscapePersonScanIntervalMs);
 
         if (landscapeScanDue) {
-          const pRes = this.personDetector.detect(imageSource);
-          this._cachedPersonDetections = Array.isArray(pRes?.detections) ? pRes.detections : [];
+          try {
+            const pRes = this.personDetector.detect(imageSource);
+            this._cachedPersonDetections = Array.isArray(pRes?.detections) ? pRes.detections : [];
+          } catch (err) {
+            this._handleModelRuntimeError('personDetector', err);
+          }
           this._cachedFaceDetections = [];
           this._cachedPoseList = [];
           this._cachedFaceMeshList = [];
@@ -1981,12 +2121,20 @@ export class SubjectDetector {
       if (scanDue) {
         // Stage A: one-shot person + full-range face scan
         if (this.personDetector) {
-          const pRes = this.personDetector.detect(imageSource);
-          this._cachedPersonDetections = Array.isArray(pRes?.detections) ? pRes.detections : [];
+          try {
+            const pRes = this.personDetector.detect(imageSource);
+            this._cachedPersonDetections = Array.isArray(pRes?.detections) ? pRes.detections : [];
+          } catch (err) {
+            this._handleModelRuntimeError('personDetector', err);
+          }
         }
         if (this.faceDetector) {
-          const fRes = this.faceDetector.detect(imageSource);
-          this._cachedFaceDetections = Array.isArray(fRes?.detections) ? fRes.detections : [];
+          try {
+            const fRes = this.faceDetector.detect(imageSource);
+            this._cachedFaceDetections = Array.isArray(fRes?.detections) ? fRes.detections : [];
+          } catch (err) {
+            this._handleModelRuntimeError('faceDetector', err);
+          }
         }
         this._lastScanMs = safeTs;
         this._lastFoodScanMs = -Infinity;
@@ -2008,9 +2156,13 @@ export class SubjectDetector {
         (mode === 'portrait' || quickFgCount <= 1)
       ) {
         // Stage B: lightweight single-person pose landmarking
-        const vTs = this._nextVideoTs(safeTs);
-        const poseResult = this.poseLandmarker.detectForVideo(imageSource, vTs);
-        this._cachedPoseList = Array.isArray(poseResult?.landmarks) ? poseResult.landmarks : [];
+        try {
+          const vTs = this._nextVideoTs(safeTs, 'pose');
+          const poseResult = this.poseLandmarker.detectForVideo(imageSource, vTs);
+          this._cachedPoseList = Array.isArray(poseResult?.landmarks) ? poseResult.landmarks : [];
+        } catch (err) {
+          this._handleModelRuntimeError('poseLandmarker', err);
+        }
         this._lastPoseMs = safeTs;
         lastStage = 'pose';
       } else if (
@@ -2028,15 +2180,19 @@ export class SubjectDetector {
           return box && box.h >= s.minFaceMeshHeight;
         });
         if (hasLargeDetectorFace || hasLargePoseFace || !this.faceDetector) {
-          // Stage C: detailed FaceLandmarker only for portrait single close subject
-          const vTs = this._nextVideoTs(safeTs);
-          const faceResult = this.faceLandmarker.detectForVideo(imageSource, vTs);
-          this._cachedFaceMeshList = Array.isArray(faceResult?.faceLandmarks)
-            ? faceResult.faceLandmarks
-            : [];
-          this._cachedFaceBlendList = Array.isArray(faceResult?.faceBlendshapes)
-            ? faceResult.faceBlendshapes
-            : [];
+          // Stage C: detailed FaceLandmarker only for portrait single close subject (optional)
+          try {
+            const vTs = this._nextVideoTs(safeTs, 'face');
+            const faceResult = this.faceLandmarker.detectForVideo(imageSource, vTs);
+            this._cachedFaceMeshList = Array.isArray(faceResult?.faceLandmarks)
+              ? faceResult.faceLandmarks
+              : [];
+            this._cachedFaceBlendList = Array.isArray(faceResult?.faceBlendshapes)
+              ? faceResult.faceBlendshapes
+              : [];
+          } catch (err) {
+            this._handleModelRuntimeError('faceLandmarker', err);
+          }
           this._lastFaceMeshMs = safeTs;
           lastStage = 'face_mesh';
         }
@@ -2250,6 +2406,14 @@ export class SubjectDetector {
     this.loadPromise = null;
     this.lastTimestampMs = -1;
     this._lastVideoTs = -1;
+    this._videoTsOrigin = null;
+    this._lastPoseVideoTs = 0;
+    this._lastFaceVideoTs = 0;
+    this._vision = null;
+    this._fileset = null;
+    this._poseDelegate = null;
+    this._faceMeshDelegate = null;
+    this._poseRecovering = false;
     this.status = 'idle';
   }
 }

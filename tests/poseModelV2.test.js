@@ -386,3 +386,90 @@ test('SubjectDetector + PerceptionPipeline preserve poseConfig and forward M4 ra
   assert.equal(pipeline.getLastSceneDiagnostics().skyRatio, 0, 'Indoor white ceiling must not be labeled sky');
 });
 
+test('SubjectDetector isolates FaceLandmarker/PoseLandmarker WASM Aborted() errors and uses relative video timestamps', async () => {
+  const mpPose = makeFullBodyArray().map((pt) => ({
+    x: pt.x,
+    y: pt.y,
+    z: pt.z,
+    visibility: pt.v,
+    presence: pt.p,
+  }));
+  const seenPoseTs = [];
+  const detector = new SubjectDetector(config);
+  detector.status = 'ready';
+  detector._poseDelegate = 'GPU';
+  detector._fileset = {};
+  let cpuRecreated = false;
+  detector._vision = {
+    PoseLandmarker: {
+      createFromOptions: async (_fs, opts) => {
+        if (opts?.baseOptions?.delegate === 'CPU') cpuRecreated = true;
+        return {
+          detectForVideo: (_src, ts) => {
+            seenPoseTs.push(ts);
+            return { landmarks: [mpPose] };
+          },
+          close() {},
+        };
+      },
+    },
+  };
+  detector.personDetector = {
+    detect: () => ({
+      detections: [
+        { categories: [{ categoryName: 'person', score: 0.92 }], boundingBox: { originX: 80, originY: 40, width: 280, height: 420 } },
+      ],
+    }),
+  };
+  detector.faceDetector = {
+    detect: () => ({
+      detections: [{ categories: [{ score: 0.9 }], boundingBox: { originX: 160, originY: 80, width: 140, height: 220 } }],
+    }),
+  };
+  let poseCalls = 0;
+  detector.poseLandmarker = {
+    detectForVideo: (_src, ts) => {
+      seenPoseTs.push(ts);
+      poseCalls += 1;
+      if (poseCalls === 2) throw new Error('Aborted(). Build with -sASSERTIONS for more info.');
+      return { landmarks: [mpPose] };
+    },
+    close() {},
+  };
+  detector.faceLandmarker = {
+    detectForVideo: () => {
+      throw new Error('Aborted(). Build with -sASSERTIONS for more info.');
+    },
+    close() {},
+  };
+
+  const src = { width: 480, height: 640 };
+  const t0 = 1798539762000;
+  // Tick 1: Stage A scan
+  const r1 = detector.detectWithFaceBox(src, t0, { mode: 'portrait' });
+  assert.equal(r1.subjects.personCount, 1);
+  // Tick 2: Stage B pose (succeeds, gets relative ts >= 1 and < 10000)
+  const r2 = detector.detectWithFaceBox(src, t0 + 200, { mode: 'portrait' });
+  assert.equal(r2.subjects.personCount, 1);
+  assert.ok(seenPoseTs[0] >= 1 && seenPoseTs[0] < 10000, `expected small relative ts, got ${seenPoseTs[0]}`);
+  // Tick 3: Stage C face_mesh throws Aborted() -> must NOT kill personDetector or status
+  const r3 = detector.detectWithFaceBox(src, t0 + 400, { mode: 'portrait' });
+  assert.equal(detector.getStatus(), 'ready');
+  assert.equal(detector.faceLandmarker, null);
+  assert.equal(r3.subjects.personCount, 1);
+  // Tick 4: Stage B pose throws Aborted() on GPU -> must keep status ready & recreate CPU pose
+  const r4 = detector.detectWithFaceBox(src, t0 + 500, { mode: 'portrait' });
+  assert.equal(detector.getStatus(), 'ready');
+  assert.equal(r4.subjects.personCount, 1);
+  await new Promise((res) => setTimeout(res, 10));
+  assert.equal(cpuRecreated, true);
+  assert.ok(detector.poseLandmarker !== null);
+  assert.equal(detector._poseDelegate, 'CPU');
+  // Tick 5: Recovered CPU pose runs cleanly (after next scan at t0 + 700 -> pose at t0 + 950)
+  detector.detectWithFaceBox(src, t0 + 700, { mode: 'portrait' });
+  const r5 = detector.detectWithFaceBox(src, t0 + 950, { mode: 'portrait' });
+  assert.equal(detector.getStatus(), 'ready');
+  assert.equal(r5.subjects.personCount, 1);
+});
+
+
