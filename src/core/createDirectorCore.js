@@ -312,6 +312,8 @@ export function createDirectorCore({
       frameMeta,
       enabled: poseEnabled,
       cameraMode: cameraPoseMode,
+      rawLandmarks: subjectDiag?.rawLandmarks ?? null,
+      diagnostics: subjectDiag ?? null,
     });
 
     const aw = frameMeta.analysisSize?.width;
@@ -523,12 +525,17 @@ export function createDirectorCore({
     if (!poseGuidance) return null;
     const nextId = poseGuidance.cyclePose(step);
     if (lastFrameMeta && lastPerception && lastEvaluation) {
+      const lastSubjectDiag = perceptionPipeline?.getLastDiagnostics
+        ? perceptionPipeline.getLastDiagnostics()
+        : null;
       lastPoseFeedback = poseGuidance.update({
         perception: lastPerception,
         evaluation: lastEvaluation,
         frameMeta: lastFrameMeta,
         enabled: poseEnabled,
         cameraMode: cameraPoseMode,
+        rawLandmarks: lastSubjectDiag?.rawLandmarks ?? null,
+        diagnostics: lastSubjectDiag ?? null,
       });
       lastIsPoseLocked = lastPoseFeedback.isPoseLocked;
     }

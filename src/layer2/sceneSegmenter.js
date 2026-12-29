@@ -103,6 +103,8 @@ function emptySegmentation() {
     hasForegroundDetail: false,
     isUrbanCluttered: false,
     sunPointNorm: null,
+    ceilingSuppressed: false,
+    ceilingDiagnostics: null,
   };
 }
 
@@ -635,12 +637,54 @@ export function analyzeSceneSegmentation(
   let sunsetCount = 0;
   let nightCount = 0;
 
-  if (skyAllowedByPitch) {
+  let ceilingDiagnostics = null;
+  let ceilingSuppressed = false;
+  if (
+    sceneConfig.indoorCeilingSuppressEnabled === true &&
+    Number.isFinite(sceneConfig.indoorCeilingTopRatio) &&
+    sceneConfig.indoorCeilingTopRatio > 0
+  ) {
+    const bandRows = Math.max(1, Math.min(height, Math.floor(height * sceneConfig.indoorCeilingTopRatio)));
+    const bandPixels = bandRows * width;
+    let sumLuma = 0;
+    let sumSat = 0;
+    let brightCnt = 0;
+    const minLuma = sceneConfig.indoorCeilingMinLuma;
+    const maxSat = sceneConfig.indoorCeilingMaxSat;
+    for (let i = 0; i < bandPixels; i += 1) {
+      const lv = luma[i];
+      sumLuma += lv;
+      sumSat += satArr[i];
+      if (lv >= minLuma && satArr[i] <= maxSat) brightCnt += 1;
+    }
+    const meanLuma = sumLuma / bandPixels;
+    const meanSat = sumSat / bandPixels;
+    let varSum = 0;
+    for (let i = 0; i < bandPixels; i += 1) {
+      const d = luma[i] - meanLuma;
+      varSum += d * d;
+    }
+    const stdLuma = Math.sqrt(varSum / bandPixels);
+    const brightFrac = brightCnt / bandPixels;
+    const matchesCeiling =
+      meanLuma >= minLuma &&
+      meanSat <= maxSat &&
+      stdLuma <= sceneConfig.indoorCeilingMaxStd &&
+      brightFrac >= sceneConfig.indoorCeilingMinBrightFrac;
+    ceilingDiagnostics = { meanLuma, meanSat, stdLuma, brightFrac, matchesCeiling };
+    if (options?.suppressCeilingAsSky === true) {
+      ceilingSuppressed = true;
+    }
+  }
+
+  if (skyAllowedByPitch && !ceilingSuppressed) {
     markSkyCandidates(width, height, luma, hueArr, satArr, skyCand, topBrighter, isNightLighting, sceneConfig);
     const counts = expandSkyBfs(width, height, luma, skyCand, skyMask, bufQueue, sceneConfig);
     dayCount = counts.dayCount;
     sunsetCount = counts.sunsetCount;
     nightCount = counts.nightCount;
+  } else {
+    skyMask.fill(0, 0, total);
   }
 
   const skyCount = dayCount + sunsetCount + nightCount;
@@ -760,6 +804,8 @@ export function analyzeSceneSegmentation(
     hasForegroundDetail,
     isUrbanCluttered,
     sunPointNorm,
+    ceilingSuppressed,
+    ceilingDiagnostics,
   };
 
   if (boundaryCandidates.length < 2) {
@@ -858,5 +904,7 @@ export function analyzeSceneSegmentation(
     hasForegroundDetail,
     isUrbanCluttered,
     sunPointNorm,
+    ceilingSuppressed,
+    ceilingDiagnostics,
   };
 }

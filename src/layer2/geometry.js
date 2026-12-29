@@ -367,7 +367,15 @@ export class GeometryTracker {
    *   steadyDurationMs: number
    * }}
    */
-  update({ imageData = null, imuState = {}, timestampMs, aspectPx, mode = 'general' }) {
+  update({
+    imageData = null,
+    imuState = {},
+    timestampMs,
+    aspectPx,
+    mode = 'general',
+    horizonPolicy = null,
+    suppressCeilingAsSky = false,
+  }) {
     void mode;
     const nowMs = Number.isFinite(timestampMs) ? timestampMs : 0;
 
@@ -389,16 +397,27 @@ export class GeometryTracker {
         this.sceneConfig,
         this.geometryConfig,
         aspectPx,
-        { pitchDeg }
+        { pitchDeg, suppressCeilingAsSky: Boolean(suppressCeilingAsSky) }
       );
       const isCluttered =
         scene.isUrbanCluttered ||
         scene.urbanClutterScore > this.sceneConfig.maxUrbanVerticalClutter ||
         scene.jaggedRatio > this.sceneConfig.maxJaggedRatio;
       const maxRollDiff = this.geometryConfig.visualImuMaxRollDiffDeg;
+      const indoorSuppressed =
+        this.geometryConfig.indoorSceneSuppressVisual === true &&
+        (horizonPolicy === 'imu_primary' ||
+          (scene.ceilingSuppressed === true && scene.skyRatio === 0));
 
       let visualMethod;
-      if (isCluttered) {
+      if (indoorSuppressed) {
+        selected = selectHorizon({
+          visual: null,
+          imuRollDeg,
+          geometryConfig: this.geometryConfig,
+        });
+        visualMethod = 'imu_indoor_primary';
+      } else if (isCluttered) {
         selected = selectHorizon({
           visual: null,
           imuRollDeg,
@@ -474,6 +493,8 @@ export class GeometryTracker {
         jaggedRatio: clamp(scene.jaggedRatio, 0, 1),
         foregroundDetailRatio: clamp(scene.foregroundDetailRatio, 0, 1),
         sunPointNorm: scene.sunPointNorm ? { ...scene.sunPointNorm } : null,
+        ceilingSuppressed: Boolean(scene.ceilingSuppressed),
+        horizonPolicy: indoorSuppressed ? 'imu_primary' : (horizonPolicy || 'imu_cross_check_visual'),
         visualMethod,
       };
     } else {

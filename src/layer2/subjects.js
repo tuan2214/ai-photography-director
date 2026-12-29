@@ -1119,7 +1119,7 @@ export function fusePersonDetections({
  * @param {{ landmarks2D: Record<string, { x: number, y: number, v: number }>, subjectsConfig: Record<string, number> }} params
  * @returns {string[]}
  */
-export function detectClippedJoints({ landmarks2D, subjectsConfig }) {
+export function detectClippedJoints({ landmarks2D, frameScale = null, subjectsConfig }) {
   if (!subjectsConfig || typeof subjectsConfig !== 'object') {
     throw new TypeError('subjectsConfig is required');
   }
@@ -1127,9 +1127,11 @@ export function detectClippedJoints({ landmarks2D, subjectsConfig }) {
 
   const minVis = subjectsConfig.minJointVisibility;
   const margin = subjectsConfig.edgeClipMargin;
+  const exemptLegs = frameScale === 'close_up' || frameScale === 'half_body';
   const clipped = [];
 
   for (const name of CLIP_CHECK_JOINTS) {
+    if (exemptLegs && LEG_EXEMPT_KEYS.includes(name)) continue;
     const pt = landmarks2D[name];
     if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
 
@@ -2029,9 +2031,24 @@ export class SubjectDetector {
         this._cachedFaceBlendList = [];
       }
 
+      const useM4Config = typeof s.visibilityMode === 'string' && this.poseConfig !== null;
+      const poseListHasPresence =
+        useM4Config &&
+        this._cachedPoseList.some(
+          (pose) =>
+            Array.isArray(pose) &&
+            pose.some((pt) => pt && (Number.isFinite(pt.p) || Number.isFinite(pt.presence)))
+        );
+      const effectivePoseList =
+        poseListHasPresence && this._cachedPoseList.length > 1
+          ? deduplicatePosesNms(this._cachedPoseList, s, { aspectRatio }).kept.map(
+              (k) => this._cachedPoseList[k.sourceIndex]
+            )
+          : this._cachedPoseList;
+
       const fused = fusePersonDetections({
         personDetections: this._cachedPersonDetections,
-        poseList: this._cachedPoseList,
+        poseList: effectivePoseList,
         faceMeshList: this._cachedFaceMeshList,
         faceBlendList: this._cachedFaceBlendList,
         faceDetections: this._cachedFaceDetections,
@@ -2064,6 +2081,9 @@ export class SubjectDetector {
         foodSource: foodResult.foodCount > 0 ? 'detector' : 'none',
         groupEdgeClipped: fused.groupEdgeClipped,
         primaryPersonBoxNorm: fused.primaryPersonBoxNorm,
+        rawLandmarks: null,
+        kneeCutJoints: [],
+        exemptedLegJoints: [],
         lastStage,
       };
 
@@ -2077,46 +2097,92 @@ export class SubjectDetector {
       const faceBoxNorm = fused.faceBoxNorm;
       const hasLandmarks = Object.keys(bestMap).length > 0;
 
-      const clippedJoints = hasLandmarks
-        ? detectClippedJoints({ landmarks2D: bestMap, subjectsConfig: s })
-        : [];
-      const frameScale = inferFrameScale({
-        boxNorm: bestBox,
-        faceBoxNorm,
-        clippedJoints,
-        landmarks2D: hasLandmarks ? bestMap : null,
-        subjectsConfig: s,
-      });
-      const postureBase = hasLandmarks
-        ? inferPostureBase({
-            landmarks2D: bestMap,
-            frameScale,
-            aspectRatio,
-            subjectsConfig: s,
-          })
-        : null;
+      const primaryRawPose =
+        poseListHasPresence && effectivePoseList.length > 0
+          ? effectivePoseList[fused.primaryPose?.index ?? 0] || effectivePoseList[0]
+          : null;
+      const sanitizedRaw = primaryRawPose ? sanitizeRawLandmarks(primaryRawPose, s) : null;
+
+      let clippedJoints;
+      let frameScale;
+      let postureBase;
+      let avgVisibility;
+
+      if (sanitizedRaw && Object.keys(sanitizedRaw).length > 0) {
+        frameScale = inferFrameScaleV2({
+          landmarks: sanitizedRaw,
+          boxNorm: bestBox,
+          faceBoxNorm,
+          subjectsConfig: s,
+        });
+        const clipRes = detectClippedAndKneeCut({
+          landmarks: sanitizedRaw,
+          frameScale,
+          subjectsConfig: s,
+        });
+        clippedJoints = clipRes.clippedJoints;
+        diagnostics.rawLandmarks = sanitizedRaw;
+        diagnostics.kneeCutJoints = clipRes.kneeCutJoints;
+        diagnostics.exemptedLegJoints = clipRes.exemptedLegJoints;
+        postureBase = inferPostureBaseV2({
+          landmarks: sanitizedRaw,
+          frameScale,
+          aspectRatio,
+          subjectsConfig: s,
+          poseConfig: this.poseConfig,
+        });
+        avgVisibility = computeScaleAwareVisibilityV2(sanitizedRaw, frameScale);
+      } else {
+        const provisionalClipped = hasLandmarks
+          ? detectClippedJoints({ landmarks2D: bestMap, subjectsConfig: s })
+          : [];
+        frameScale = inferFrameScale({
+          boxNorm: bestBox,
+          faceBoxNorm,
+          clippedJoints: provisionalClipped,
+          landmarks2D: hasLandmarks ? bestMap : null,
+          subjectsConfig: s,
+        });
+        clippedJoints = hasLandmarks
+          ? detectClippedJoints({ landmarks2D: bestMap, frameScale, subjectsConfig: s })
+          : [];
+        postureBase = hasLandmarks
+          ? inferPostureBase({
+              landmarks2D: bestMap,
+              frameScale,
+              aspectRatio,
+              subjectsConfig: s,
+            })
+          : null;
+        avgVisibility = hasLandmarks
+          ? computeScaleAwareVisibility(bestMap, frameScale)
+          : fused.primaryFace?.score ?? fused.primaryPose?.quality ?? 0;
+      }
+
       const faceIssues = detectObjectiveFaceIssues({
         faceLandmarks: fused.primaryFace?.mesh ?? null,
         faceBlendshapes: fused.primaryFace?.blend ?? null,
         poseLandmarks2D: hasLandmarks ? bestMap : null,
         subjectsConfig: s,
       });
-      const avgVisibility = hasLandmarks
-        ? computeScaleAwareVisibility(bestMap, frameScale)
-        : fused.primaryFace?.score ?? fused.primaryPose?.quality ?? 0;
 
       this.lastFaceBoxNorm = faceBoxNorm;
+      const subjectsOut = {
+        personCount: fused.rawPersonCount,
+        primaryBoxNorm: bestBox,
+        frameScale,
+        postureBase,
+        clippedJoints,
+        faceIssues,
+        avgVisibility: clamp(avgVisibility, 0, 1),
+        landmarks2D: bestMap,
+      };
+      if (sanitizedRaw) {
+        subjectsOut.kneeCutJoints = [...diagnostics.kneeCutJoints];
+        subjectsOut.exemptedLegJoints = [...diagnostics.exemptedLegJoints];
+      }
       return {
-        subjects: {
-          personCount: fused.rawPersonCount,
-          primaryBoxNorm: bestBox,
-          frameScale,
-          postureBase,
-          clippedJoints,
-          faceIssues,
-          avgVisibility: clamp(avgVisibility, 0, 1),
-          landmarks2D: bestMap,
-        },
+        subjects: subjectsOut,
         faceBoxNorm,
         diagnostics,
       };

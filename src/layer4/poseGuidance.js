@@ -7,17 +7,21 @@
  * Works safely even when `posesConfig` is empty or SVG files are not yet supplied (Machine B).
  */
 
-import { CAMERA_MODES, validatePoseConfig } from '../contracts/schemas.js';
-import { computePoseMetrics } from './poseMetrics.js';
+import { CAMERA_MODES, validateUnifiedPoseConfig } from '../contracts/schemas.js';
+import { getPt, reqNum, reqObj, mirrorLandmarkMapX } from '../layer2/poseLandmarksV2.js';
+import {
+  RATIO_RULE_SET,
+  SEGMENT_RULE_REQUIRED_JOINTS,
+  computePoseMetrics,
+  computeExtendedPoseMetrics,
+  detectBehindHeadArm,
+  detectCrossedAndSwap,
+  resolveRuleRange,
+  evalRangeCheck,
+  getMetricValueByRule,
+} from './poseMetrics.js';
 
-const RATIO_RULE_SET = new Set([
-  'head_yaw_ratio',
-  'chin_pitch_ratio',
-  'left_wrist_height_ratio',
-  'right_wrist_height_ratio',
-  'hip_shift_ratio',
-  'stance_width_ratio',
-]);
+const WRIST_JOINTS = new Set(['left_wrist', 'right_wrist']);
 
 function getFrameAspectRatio(frameMeta) {
   const aw = frameMeta?.analysisSize?.width;
@@ -307,8 +311,10 @@ export class PoseGuidanceEngine {
         : [];
 
     const valid = [];
+    const seenIds = new Set();
     for (const entry of rawList) {
-      if (validatePoseConfig(entry).valid) {
+      if (validateUnifiedPoseConfig(entry).valid && !seenIds.has(entry.id)) {
+        seenIds.add(entry.id);
         valid.push(entry);
       }
     }
@@ -329,7 +335,7 @@ export class PoseGuidanceEngine {
     this._segmentStates = new Map();
   }
 
-  /** Reset smoothing buffers, selection cache, segment locks, and reset sequence tracking. */
+  /** Reset smoothing buffers, selection cache, segment locks, cross-leg state, and reset sequence tracking. */
   reset() {
     this._lastResetSeq = null;
     this._lastCameraMode = null;
@@ -339,6 +345,7 @@ export class PoseGuidanceEngine {
     this._smoothX = null;
     this._smoothY = null;
     this._smoothScale = null;
+    this._prevCrossState = null;
     this._resetSegmentLocks();
   }
 
@@ -432,15 +439,103 @@ export class PoseGuidanceEngine {
     };
   }
 
+  _evalSingleRuleItem(item, metrics, landmarks, angleGroup, allowFallback, declaredOccludedSet) {
+    const pc = this.config.pose;
+    const minJointVis = reqNum(this.config.subjects, 'minJointVisibility', 'subjects');
+    const occCfg = reqObj(pc, 'occlusion', 'pose');
+    const primaryRange = resolveRuleRange(item, angleGroup, false);
+    const unsigned = Boolean(item.unsigned);
+    const reqJoints = SEGMENT_RULE_REQUIRED_JOINTS[item.rule] || [];
+
+    const missingPrimaryJoints = reqJoints.filter((j) => !getPt(landmarks, j, minJointVis));
+    const behindHeadTrigger =
+      allowFallback &&
+      Boolean(occCfg.enableBehindHeadHeuristic) &&
+      (item.rule === 'left_elbow_angle' || item.rule === 'right_elbow_angle') &&
+      detectBehindHeadArm(landmarks, item.rule.startsWith('left_') ? 'left' : 'right', {
+        aspectRatio: metrics._aspectRatio,
+        occConfig: occCfg,
+      }).triggered;
+
+    const declaredOccMatch =
+      allowFallback &&
+      (missingPrimaryJoints.some((j) => declaredOccludedSet.has(j)) || behindHeadTrigger);
+
+    const primaryVal = behindHeadTrigger ? null : getMetricValueByRule(item.rule, metrics, unsigned);
+    const primaryCheck = evalRangeCheck(item.rule, primaryVal, primaryRange, pc);
+
+    if (allowFallback && (!primaryCheck.available || declaredOccMatch) && item.fallbackRule) {
+      const fbRange = resolveRuleRange(item, angleGroup, true);
+      const fbUnsigned = Boolean(item.fallbackUnsigned);
+      const fbVal = getMetricValueByRule(item.fallbackRule, metrics, fbUnsigned);
+      const fbCheck = evalRangeCheck(item.fallbackRule, fbVal, fbRange, pc);
+      const fbReqJoints = SEGMENT_RULE_REQUIRED_JOINTS[item.fallbackRule] || [];
+      const fbMissingJoints = fbReqJoints.filter((j) => !getPt(landmarks, j, minJointVis));
+      const fbExempt =
+        !fbCheck.available &&
+        Boolean(occCfg.exemptAllowedOccludedWhenUnavailable) &&
+        fbMissingJoints.length > 0 &&
+        fbMissingJoints.every((j) => declaredOccludedSet.has(j));
+      return {
+        ...fbCheck,
+        ruleUsed: item.fallbackRule,
+        usedFallback: true,
+        exemptedOcclusion: fbExempt,
+        occludedJoints: Array.from(
+          new Set([
+            ...missingPrimaryJoints.filter((j) => declaredOccludedSet.has(j) || WRIST_JOINTS.has(j)),
+            ...fbMissingJoints.filter((j) => declaredOccludedSet.has(j)),
+          ])
+        ),
+        renderState: fbCheck.available ? 'fallback' : fbExempt ? 'dashed_occluded' : 'hidden',
+        primaryAvailable: primaryCheck.available,
+        behindHeadTriggered: behindHeadTrigger,
+      };
+    }
+
+    if (!primaryCheck.available) {
+      const exempt =
+        Boolean(occCfg.exemptAllowedOccludedWhenUnavailable) &&
+        allowFallback &&
+        missingPrimaryJoints.length > 0 &&
+        missingPrimaryJoints.every((j) => declaredOccludedSet.has(j));
+      return {
+        ...primaryCheck,
+        ruleUsed: item.rule,
+        usedFallback: false,
+        exemptedOcclusion: exempt,
+        occludedJoints: missingPrimaryJoints,
+        renderState: exempt ? 'dashed_occluded' : 'hidden',
+        primaryAvailable: false,
+        behindHeadTriggered: behindHeadTrigger,
+      };
+    }
+
+    return {
+      ...primaryCheck,
+      ruleUsed: item.rule,
+      usedFallback: false,
+      exemptedOcclusion: false,
+      occludedJoints: [],
+      renderState: 'visible',
+      primaryAvailable: true,
+      behindHeadTriggered: behindHeadTrigger,
+    };
+  }
+
   /**
-   * Evaluate current frame against compatible poses and return strict Schema 14.5b `PoseFeedbackState`.
+   * Evaluate current frame against compatible poses and return Schema 14.5b `PoseFeedbackState`
+   * plus additive M4 / Spec_002 §3 fields.
    *
    * @param {{
    *   perception?: Record<string, any> | null,
    *   evaluation?: Record<string, any> | null,
    *   frameMeta?: Record<string, any> | null,
    *   enabled?: boolean,
-   *   cameraMode?: string
+   *   cameraMode?: string,
+   *   rawLandmarks?: Record<string, any> | null,
+   *   diagnostics?: Record<string, any> | null,
+   *   intendedScale?: string
    * }} params
    * @returns {import('../contracts/schemas.js').PoseFeedbackState}
    */
@@ -450,6 +545,9 @@ export class PoseGuidanceEngine {
     frameMeta = null,
     enabled = false,
     cameraMode = 'auto',
+    rawLandmarks = null,
+    diagnostics = null,
+    intendedScale = 'auto',
   } = {}) {
     const resetSeq = frameMeta?.cameraResetSeq ?? 0;
     if (this._lastResetSeq !== null && resetSeq !== this._lastResetSeq) {
@@ -458,6 +556,7 @@ export class PoseGuidanceEngine {
     this._lastResetSeq = resetSeq;
 
     const mirrorX = Boolean(frameMeta?.isMirrored);
+    const landmarksMirrored = Boolean(frameMeta?.landmarksMirrored);
     const aspectRatio = getFrameAspectRatio(frameMeta);
     const resolvedMode = resolveCameraMode({ frameMeta, cameraMode });
 
@@ -492,7 +591,23 @@ export class PoseGuidanceEngine {
     const subjects = perception?.subjects;
     const personCount = subjects?.personCount ?? 0;
     const avgVisibility = subjects?.avgVisibility ?? 0;
+    const frameScale = subjects?.frameScale ?? null;
+    const postureBase = subjects?.postureBase ?? null;
+    const kneeCutJoints = Array.isArray(diagnostics?.kneeCutJoints)
+      ? [...diagnostics.kneeCutJoints]
+      : Array.isArray(subjects?.kneeCutJoints)
+        ? [...subjects.kneeCutJoints]
+        : [];
+    const exemptedLegJoints = Array.isArray(diagnostics?.exemptedLegJoints)
+      ? [...diagnostics.exemptedLegJoints]
+      : Array.isArray(subjects?.exemptedLegJoints)
+        ? [...subjects.exemptedLegJoints]
+        : [];
     const pc = this.config.pose;
+
+    if (personCount === 0) {
+      this._prevCrossState = null;
+    }
 
     const shouldFallback =
       !selectedPose ||
@@ -512,6 +627,14 @@ export class PoseGuidanceEngine {
         activeSegmentId: null,
         lockedSegmentIds: [],
         isPoseLocked: false,
+        segmentRenderStates: {},
+        occludedSegmentIds: [],
+        fallbackUsedSegments: [],
+        legStatus: 'insufficient_data',
+        kneeCutJoints,
+        exemptedLegJoints,
+        frameScale,
+        postureBase,
       };
     }
 
@@ -524,37 +647,136 @@ export class PoseGuidanceEngine {
     });
 
     const orderedSegments = filterAndOrderSegments(selectedPose.segments, resolvedMode, pc);
-    const minJointVis = this.config.subjects?.minJointVisibility ?? 0;
-    const landmarks2D = subjects?.landmarks2D || {};
-    const ruleOptions = {
-      aspectRatio,
-      nominalShoulderTorsoRatio: pc.nominalShoulderTorsoRatio,
-      deviationMinSpan: pc.deviationMinSpan,
-      poseConfig: pc,
-    };
+    const hasM4PoseCfg =
+      Boolean(pc.footRef) && Boolean(pc.kneeHeightDiff) && Boolean(pc.occlusion);
+    const baseLandmarks = rawLandmarks || diagnostics?.rawLandmarks || subjects?.landmarks2D || {};
+    const evalLandmarks = landmarksMirrored ? mirrorLandmarkMapX(baseLandmarks) : baseLandmarks;
+    const angleGroup = frameMeta?.imu?.cameraAngleGroup ?? 'eye';
+
+    let legStatus = 'insufficient_data';
+    let extMetrics = null;
+    if (hasM4PoseCfg) {
+      extMetrics = computeExtendedPoseMetrics(evalLandmarks, {
+        aspectRatio,
+        mirrorX: false,
+        subjectsConfig: this.config.subjects,
+        poseConfig: pc,
+      });
+      extMetrics._aspectRatio = aspectRatio;
+      if (pc.legCrossing) {
+        const legCheck = detectCrossedAndSwap({
+          landmarks: evalLandmarks,
+          prevState: this._prevCrossState,
+          aspectRatio,
+          swapConfig: pc.legCrossing,
+          subjectsConfig: this.config.subjects,
+        });
+        this._prevCrossState = legCheck.nextState;
+        legStatus = legCheck.status;
+      }
+    }
+
+    const poseOccAllowed =
+      hasM4PoseCfg &&
+      Boolean(selectedPose.occlusionAllowed) &&
+      Boolean(pc.occlusion.allowFallbackOnDeclaredOcclusion);
+    const poseOccSet = new Set(selectedPose.occludedJoints || []);
 
     /** @type {import('../contracts/schemas.js').SegmentId[]} */
     const lockedSegmentIds = [];
     const failingSegments = [];
+    const segmentRenderStates = {};
+    const occludedSegmentIds = [];
+    const fallbackUsedSegments = [];
+    let evaluatedCount = 0;
 
     for (const seg of orderedSegments) {
-      const check = evaluateSegmentRule(seg.rule, landmarks2D, seg.range, minJointVis, ruleOptions);
+      // Exempt leg segment completely on upper-body crops (close_up / half_body)
+      if (
+        seg.id === 'seg-legs' &&
+        (frameScale === 'close_up' || frameScale === 'half_body') &&
+        intendedScale !== 'full_body'
+      ) {
+        segmentRenderStates[seg.id] = 'hidden';
+        continue;
+      }
+      evaluatedCount += 1;
+
+      let checks;
+      if (hasM4PoseCfg) {
+        const segOccSet = new Set([...poseOccSet, ...(seg.occludedJoints || [])]);
+        const ruleItems = Array.isArray(seg.rules) && seg.rules.length > 0 ? seg.rules : [seg];
+        checks = ruleItems.map((it) =>
+          this._evalSingleRuleItem(it, extMetrics, evalLandmarks, angleGroup, poseOccAllowed, segOccSet)
+        );
+      } else {
+        const minJointVis = this.config.subjects?.minJointVisibility ?? 0;
+        const ruleOptions = {
+          aspectRatio,
+          nominalShoulderTorsoRatio: pc.nominalShoulderTorsoRatio,
+          deviationMinSpan: pc.deviationMinSpan,
+          poseConfig: pc,
+        };
+        const ruleItems = Array.isArray(seg.rules) && seg.rules.length > 0 ? seg.rules : [seg];
+        checks = ruleItems.map((it) => {
+          const r = resolveRuleRange(it, angleGroup, false);
+          const c = evaluateSegmentRule(it.rule, evalLandmarks, r, minJointVis, ruleOptions);
+          return {
+            ...c,
+            ruleUsed: it.rule,
+            range: r,
+            usedFallback: false,
+            exemptedOcclusion: false,
+            renderState: c.available ? 'visible' : 'hidden',
+          };
+        });
+      }
+
+      const allExempt = checks.every((c) => c.exemptedOcclusion);
+      const anyFallback = checks.some((c) => c.usedFallback);
+      const anyDashed = checks.some((c) => c.renderState === 'dashed_occluded');
+      const allHidden = checks.every((c) => c.renderState === 'hidden');
+      const segRenderState = allHidden
+        ? 'hidden'
+        : anyDashed
+          ? 'dashed_occluded'
+          : anyFallback
+            ? 'fallback'
+            : 'visible';
+      segmentRenderStates[seg.id] = segRenderState;
+      if (anyFallback) fallbackUsedSegments.push(seg.id);
+      if (anyDashed || allExempt) occludedSegmentIds.push(seg.id);
+
       const state = this._segmentStates.get(seg.id) || { locked: false, missCount: 0 };
+      if (allExempt) {
+        state.locked = true;
+        state.missCount = 0;
+        this._segmentStates.set(seg.id, state);
+        lockedSegmentIds.push(seg.id);
+        continue;
+      }
+
+      const activeChecks = checks.filter((c) => !c.exemptedOcclusion);
+      const allPass = activeChecks.length > 0 && activeChecks.every((c) => c.pass);
+      const maxDev = activeChecks.reduce((m, c) => Math.max(m, c.deviation || 0), 0);
+      const allAvail = activeChecks.every((c) => c.available);
 
       let isLocked = false;
-      if (check.pass) {
+      if (allPass) {
         state.locked = true;
         state.missCount = 0;
         isLocked = true;
-      } else if (state.locked && check.available) {
-        const span = seg.range[1] - seg.range[0];
-        const isRatio = RATIO_RULE_SET.has(seg.rule);
-        const exitMargin = isRatio
-          ? span * pc.segmentExitMarginRatio
-          : Math.max(span * pc.segmentExitMarginRatio, pc.segmentExitMinDeg);
-        const relaxedMin = seg.range[0] - exitMargin;
-        const relaxedMax = seg.range[1] + exitMargin;
-        const stillInRelaxed = check.value >= relaxedMin && check.value <= relaxedMax;
+      } else if (state.locked && allAvail) {
+        const stillInRelaxed = activeChecks.every((c) => {
+          const r = c.range;
+          if (!Array.isArray(r) || r.length !== 2) return false;
+          const span = r[1] - r[0];
+          const isRatio = RATIO_RULE_SET.has(c.ruleUsed);
+          const exitMargin = isRatio
+            ? span * pc.segmentExitMarginRatio
+            : Math.max(span * pc.segmentExitMarginRatio, pc.segmentExitMinDeg);
+          return c.value >= r[0] - exitMargin && c.value <= r[1] + exitMargin;
+        });
         if (stillInRelaxed) {
           state.missCount = 0;
           isLocked = true;
@@ -584,7 +806,7 @@ export class PoseGuidanceEngine {
       if (isLocked) {
         lockedSegmentIds.push(seg.id);
       } else {
-        failingSegments.push({ seg, check });
+        failingSegments.push({ seg, deviation: maxDev });
       }
     }
 
@@ -594,15 +816,15 @@ export class PoseGuidanceEngine {
       const orderList = resolvedMode === 'rear' ? pc.rearPriorityOrder : pc.frontPriorityOrder;
       failingSegments.sort((a, b) => {
         if (a.seg.priority !== b.seg.priority) return a.seg.priority - b.seg.priority;
-        if (Math.abs(b.check.deviation - a.check.deviation) > 1e-6) {
-          return b.check.deviation - a.check.deviation;
+        if (Math.abs(b.deviation - a.deviation) > 1e-6) {
+          return b.deviation - a.deviation;
         }
         return priorityRank(a.seg.id, orderList) - priorityRank(b.seg.id, orderList);
       });
       activeSegmentId = failingSegments[0].seg.id;
     }
 
-    const isPoseLocked = orderedSegments.length > 0 && activeSegmentId === null;
+    const isPoseLocked = evaluatedCount > 0 && activeSegmentId === null;
 
     return {
       enabled: true,
@@ -612,6 +834,14 @@ export class PoseGuidanceEngine {
       activeSegmentId,
       lockedSegmentIds,
       isPoseLocked,
+      segmentRenderStates,
+      occludedSegmentIds,
+      fallbackUsedSegments,
+      legStatus,
+      kneeCutJoints,
+      exemptedLegJoints,
+      frameScale,
+      postureBase,
     };
   }
 }

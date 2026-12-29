@@ -227,6 +227,147 @@ export const SEGMENT_IDS = Object.freeze([
   'seg-head',
   'seg-legs',
 ]);
+export const POSE_LANDMARK_NAMES = Object.freeze([
+  'nose',
+  'left_eye_inner',
+  'left_eye',
+  'left_eye_outer',
+  'right_eye_inner',
+  'right_eye',
+  'right_eye_outer',
+  'left_ear',
+  'right_ear',
+  'mouth_left',
+  'mouth_right',
+  'left_shoulder',
+  'right_shoulder',
+  'left_elbow',
+  'right_elbow',
+  'left_wrist',
+  'right_wrist',
+  'left_pinky',
+  'right_pinky',
+  'left_index',
+  'right_index',
+  'left_thumb',
+  'right_thumb',
+  'left_hip',
+  'right_hip',
+  'left_knee',
+  'right_knee',
+  'left_ankle',
+  'right_ankle',
+  'left_heel',
+  'right_heel',
+  'left_foot_index',
+  'right_foot_index',
+]);
+export const LEG_MODELS = Object.freeze(['hip_knee_foot_ref', 'hip_knee_ankle']);
+export const POSE_STATUSES = Object.freeze(['draft', 'reviewed', 'approved', 'deprecated']);
+export const SCENE_TAGS = Object.freeze([
+  'indoor',
+  'outdoor',
+  'forest',
+  'city_depth',
+  'building_corner',
+  'minimal_wall',
+  'backlit_art',
+  'unknown',
+]);
+export const LIGHTING_TAGS = Object.freeze([
+  'backlight',
+  'front',
+  'left',
+  'right',
+  'top',
+  'top-left',
+  'top-right',
+  'center',
+  'even',
+  'soft',
+  'hard',
+  'night',
+]);
+export const LIGHT_DIRECTIONS = Object.freeze([
+  'left',
+  'right',
+  'top',
+  'center',
+  'even',
+  'backlight',
+  'front',
+]);
+export const HORIZON_POLICIES = Object.freeze(['imu_primary', 'imu_cross_check_visual']);
+export const SEGMENT_RENDER_STATES = Object.freeze([
+  'visible',
+  'fallback',
+  'dashed_occluded',
+  'hidden',
+]);
+export const LEG_STATUSES = Object.freeze([
+  'normal',
+  'crossed_legs_pending',
+  'crossed_legs_authentic',
+  'lr_swap_suspected',
+  'shin_tangle_suspected',
+  'insufficient_data',
+]);
+export const VALID_POSE_RULE_NAMES = Object.freeze([
+  'shoulder_yaw_deg',
+  'shoulder_tilt_deg',
+  'torso_lean_deg',
+  'head_tilt_deg',
+  'head_yaw_ratio',
+  'chin_pitch_ratio',
+  'left_elbow_angle',
+  'right_elbow_angle',
+  'left_arm_raise_deg',
+  'right_arm_raise_deg',
+  'left_upper_arm_angle',
+  'right_upper_arm_angle',
+  'left_upper_arm_signed_deg',
+  'right_upper_arm_signed_deg',
+  'left_elbow_rel_shoulder_y',
+  'right_elbow_rel_shoulder_y',
+  'left_elbow_to_head_dist',
+  'right_elbow_to_head_dist',
+  'left_wrist_height_ratio',
+  'right_wrist_height_ratio',
+  'left_thigh_angle',
+  'right_thigh_angle',
+  'thigh_spread_angle',
+  'knee_height_diff',
+  'knee_height_diff_frame',
+  'knee_height_diff_torso',
+  'knee_height_diff_thigh',
+  'left_lower_leg_angle',
+  'right_lower_leg_angle',
+  'left_knee_angle_foot_ref',
+  'right_knee_angle_foot_ref',
+  'left_knee_angle',
+  'right_knee_angle',
+  'hip_shift_ratio',
+  'stance_width_ratio',
+]);
+const POSE_LANDMARK_NAME_SET = new Set(POSE_LANDMARK_NAMES);
+const VALID_POSE_RULE_NAME_SET = new Set(VALID_POSE_RULE_NAMES);
+const VISIBILITY_MODES = Object.freeze([
+  'v_only',
+  'min_v_p',
+  'presence_gated_v',
+  'presence_gated_min',
+]);
+const FOOT_REF_POLICIES = Object.freeze([
+  'ankle_only',
+  'highest_v_raw',
+  'filtered_highest_v',
+  'filtered_foot_priority',
+]);
+const KNEE_DIFF_NORM_METHODS = Object.freeze([
+  'avg_thigh_length',
+  'torso_height',
+  'frame_height',
+]);
 
 const SCORE_KEYS = Object.freeze([
   'horizon',
@@ -478,6 +619,30 @@ export function validatePerceptionData(obj) {
         }
       }
     }
+    if (l.avgLuma !== undefined && !inRange(l.avgLuma, 0, 255)) {
+      errors.push('lighting.avgLuma must be in [0, 255]');
+    }
+    if (l.lightDirection !== undefined && !LIGHT_DIRECTIONS.includes(l.lightDirection)) {
+      errors.push(`lighting.lightDirection must be one of ${LIGHT_DIRECTIONS.join('|')}`);
+    }
+    if (l.lightingTags !== undefined) {
+      checkEnumArray(errors, l.lightingTags, LIGHTING_TAGS, 'lighting.lightingTags');
+    }
+    if (l.isBacklit !== undefined && typeof l.isBacklit !== 'boolean') {
+      errors.push('lighting.isBacklit must be a boolean');
+    }
+    if (l.ceilingSuspect !== undefined && typeof l.ceilingSuspect !== 'boolean') {
+      errors.push('lighting.ceilingSuspect must be a boolean');
+    }
+    if (l.suppressCeilingAsSky !== undefined && typeof l.suppressCeilingAsSky !== 'boolean') {
+      errors.push('lighting.suppressCeilingAsSky must be a boolean');
+    }
+    if (l.horizonPolicy !== undefined && !HORIZON_POLICIES.includes(l.horizonPolicy)) {
+      errors.push(`lighting.horizonPolicy must be one of ${HORIZON_POLICIES.join('|')}`);
+    }
+    if (l.sceneCandidates !== undefined) {
+      checkEnumArray(errors, l.sceneCandidates, SCENE_TAGS, 'lighting.sceneCandidates');
+    }
   }
 
   if (!isPlainObject(obj.geometry)) {
@@ -533,6 +698,12 @@ export function validatePerceptionData(obj) {
     }
     checkStringArray(errors, s.clippedJoints, 'subjects.clippedJoints');
     checkStringArray(errors, s.faceIssues, 'subjects.faceIssues');
+    if (s.kneeCutJoints !== undefined) {
+      checkStringArray(errors, s.kneeCutJoints, 'subjects.kneeCutJoints');
+    }
+    if (s.exemptedLegJoints !== undefined) {
+      checkStringArray(errors, s.exemptedLegJoints, 'subjects.exemptedLegJoints');
+    }
     if (!inRange(s.avgVisibility, 0, 1)) {
       errors.push('subjects.avgVisibility must be in [0, 1]');
     }
@@ -645,7 +816,8 @@ export function validateEvaluationState(obj) {
 }
 
 /**
- * Validates Schema 14.5a — PoseConfig item inside poses.config.json.
+ * Validates canonical unified PoseConfig (Spec_001 §14.5a + Spec_002 §3.4).
+ * Accepts segments with `rule`+`range`, non-empty `rules[]`, or both.
  * @param {unknown} obj
  * @returns {ValidationResult}
  */
@@ -661,9 +833,21 @@ export function validatePoseConfig(obj) {
   if (!isNonEmptyString(obj.svgFile) || !obj.svgFile.endsWith('.svg')) {
     errors.push('svgFile must be a non-empty string ending with .svg');
   }
-  if (!isNonEmptyString(obj.viewBox)) {
-    errors.push('viewBox must be a non-empty string');
+  if (obj.viewBox !== '0 0 1000 1000') {
+    errors.push('viewBox must be "0 0 1000 1000"');
   }
+
+  const checkJointArr = (arr, path) => {
+    if (!Array.isArray(arr)) {
+      errors.push(`${path} must be an array of canonical POSE_LANDMARK_NAMES`);
+      return;
+    }
+    for (let i = 0; i < arr.length; i += 1) {
+      if (!isNonEmptyString(arr[i]) || !POSE_LANDMARK_NAME_SET.has(arr[i])) {
+        errors.push(`${path}[${i}] unknown landmark name: ${String(arr[i])}`);
+      }
+    }
+  };
 
   if (!isPlainObject(obj.compatible)) {
     errors.push('compatible must be an object');
@@ -694,32 +878,143 @@ export function validatePoseConfig(obj) {
     }
   }
 
-  if (!Array.isArray(obj.segments)) {
-    errors.push('segments must be an array');
+  if (obj.occlusionAllowed !== undefined && typeof obj.occlusionAllowed !== 'boolean') {
+    errors.push('occlusionAllowed must be a boolean');
+  }
+  if (obj.occludedJoints !== undefined) {
+    checkJointArr(obj.occludedJoints, 'occludedJoints');
+  }
+  if (obj.sceneTags !== undefined) {
+    if (!Array.isArray(obj.sceneTags) || !obj.sceneTags.every((t) => SCENE_TAGS.includes(t))) {
+      errors.push(`sceneTags items must be in ${SCENE_TAGS.join('|')}`);
+    }
+  }
+  if (obj.lightingTags !== undefined) {
+    if (!Array.isArray(obj.lightingTags) || !obj.lightingTags.every((t) => LIGHTING_TAGS.includes(t))) {
+      errors.push(`lightingTags items must be in ${LIGHTING_TAGS.join('|')}`);
+    }
+  }
+  if (obj.status !== undefined && !POSE_STATUSES.includes(obj.status)) {
+    errors.push(`status must be one of ${POSE_STATUSES.join('|')}`);
+  }
+  if (obj.layoutHint !== undefined && typeof obj.layoutHint !== 'string') {
+    errors.push('layoutHint must be a string');
+  }
+  if (obj.sourceVideo !== undefined && typeof obj.sourceVideo !== 'string') {
+    errors.push('sourceVideo must be a string');
+  }
+
+  const validateRangePair = (r, path) => {
+    if (
+      !Array.isArray(r) ||
+      r.length !== 2 ||
+      !isFiniteNumber(r[0]) ||
+      !isFiniteNumber(r[1]) ||
+      r[0] > r[1]
+    ) {
+      errors.push(`${path} must be a [min, max] pair of finite numbers with min <= max`);
+    }
+  };
+  const validateAngleRanges = (map, path) => {
+    if (!isPlainObject(map)) {
+      errors.push(`${path} must be an object keyed by ${CAMERA_ANGLE_GROUPS.join('|')}`);
+      return;
+    }
+    for (const [k, v] of Object.entries(map)) {
+      if (!CAMERA_ANGLE_GROUPS.includes(k)) {
+        errors.push(`${path}.${k} unknown cameraAngleGroup`);
+      } else {
+        validateRangePair(v, `${path}.${k}`);
+      }
+    }
+  };
+  const validateFallback = (item, path) => {
+    if (item.fallbackRule === undefined) return;
+    if (!isNonEmptyString(item.fallbackRule)) {
+      errors.push(`${path}.fallbackRule must be a non-empty string`);
+    } else if (!VALID_POSE_RULE_NAME_SET.has(item.fallbackRule)) {
+      errors.push(`${path}.fallbackRule unknown rule name: ${item.fallbackRule}`);
+    }
+    validateRangePair(item.fallbackRange, `${path}.fallbackRange`);
+    if (item.fallbackRangesByAngleGroup !== undefined) {
+      validateAngleRanges(item.fallbackRangesByAngleGroup, `${path}.fallbackRangesByAngleGroup`);
+    }
+  };
+
+  if (!Array.isArray(obj.segments) || obj.segments.length === 0) {
+    errors.push('segments must be a non-empty array');
   } else {
+    const seenSegIds = new Set();
     for (let i = 0; i < obj.segments.length; i += 1) {
       const seg = obj.segments[i];
+      const sp = `segments[${i}]`;
       if (!isPlainObject(seg)) {
-        errors.push(`segments[${i}] must be an object`);
+        errors.push(`${sp} must be an object`);
         continue;
       }
       if (!SEGMENT_IDS.includes(seg.id)) {
-        errors.push(`segments[${i}].id must be one of ${SEGMENT_IDS.join('|')}`);
+        errors.push(`${sp}.id must be one of ${SEGMENT_IDS.join('|')}`);
+      } else if (seenSegIds.has(seg.id)) {
+        errors.push(`${sp}.id duplicate segment id: ${seg.id}`);
+      } else {
+        seenSegIds.add(seg.id);
       }
       if (!isFiniteNumber(seg.priority) || seg.priority < 0) {
-        errors.push(`segments[${i}].priority must be a finite number >= 0`);
+        errors.push(`${sp}.priority must be a finite number >= 0`);
       }
-      if (!isNonEmptyString(seg.rule)) {
-        errors.push(`segments[${i}].rule must be a non-empty string`);
+      if (seg.unsigned !== undefined && typeof seg.unsigned !== 'boolean') {
+        errors.push(`${sp}.unsigned must be a boolean`);
       }
-      if (
-        !Array.isArray(seg.range) ||
-        seg.range.length !== 2 ||
-        !isFiniteNumber(seg.range[0]) ||
-        !isFiniteNumber(seg.range[1]) ||
-        seg.range[0] > seg.range[1]
-      ) {
-        errors.push(`segments[${i}].range must be a [min, max] pair of finite numbers with min <= max`);
+      if (seg.fallbackUnsigned !== undefined && typeof seg.fallbackUnsigned !== 'boolean') {
+        errors.push(`${sp}.fallbackUnsigned must be a boolean`);
+      }
+
+      const hasSingleRule = isNonEmptyString(seg.rule);
+      const hasRulesArr = Array.isArray(seg.rules) && seg.rules.length > 0;
+      if (!hasSingleRule && !hasRulesArr) {
+        errors.push(`${sp} must provide either rule+range (Spec_001) or non-empty rules[] (Spec_002)`);
+      }
+      if (hasSingleRule) {
+        if (!VALID_POSE_RULE_NAME_SET.has(seg.rule)) {
+          errors.push(`${sp}.rule unknown rule name: ${seg.rule}`);
+        }
+        validateRangePair(seg.range, `${sp}.range`);
+      }
+      if (seg.rangesByAngleGroup !== undefined) {
+        validateAngleRanges(seg.rangesByAngleGroup, `${sp}.rangesByAngleGroup`);
+      }
+      validateFallback(seg, sp);
+
+      if (hasRulesArr) {
+        for (let j = 0; j < seg.rules.length; j += 1) {
+          const sub = seg.rules[j];
+          const rp = `${sp}.rules[${j}]`;
+          if (!isPlainObject(sub) || !isNonEmptyString(sub.rule)) {
+            errors.push(`${rp}.rule must be a non-empty string`);
+            continue;
+          }
+          if (!VALID_POSE_RULE_NAME_SET.has(sub.rule)) {
+            errors.push(`${rp}.rule unknown rule name: ${sub.rule}`);
+          }
+          if (sub.unsigned !== undefined && typeof sub.unsigned !== 'boolean') {
+            errors.push(`${rp}.unsigned must be a boolean`);
+          }
+          if (sub.fallbackUnsigned !== undefined && typeof sub.fallbackUnsigned !== 'boolean') {
+            errors.push(`${rp}.fallbackUnsigned must be a boolean`);
+          }
+          validateRangePair(sub.range, `${rp}.range`);
+          if (sub.rangesByAngleGroup !== undefined) {
+            validateAngleRanges(sub.rangesByAngleGroup, `${rp}.rangesByAngleGroup`);
+          }
+          validateFallback(sub, rp);
+        }
+      }
+
+      if (seg.legModel !== undefined && !LEG_MODELS.includes(seg.legModel)) {
+        errors.push(`${sp}.legModel must be one of ${LEG_MODELS.join('|')}`);
+      }
+      if (seg.occludedJoints !== undefined) {
+        checkJointArr(seg.occludedJoints, `${sp}.occludedJoints`);
       }
     }
   }
@@ -727,8 +1022,40 @@ export function validatePoseConfig(obj) {
   return toResult(errors);
 }
 
+/** Alias matching calibration docs and unified schema terminology. */
+export const validateUnifiedPoseConfig = validatePoseConfig;
+
 /**
- * Validates Schema 14.5b — PoseFeedbackState.
+ * Validate a full pose catalog (`Array<PoseConfig>` or `{ poses: PoseConfig[] }`)
+ * checking per-pose schemas and uniqueness of `pose.id`.
+ * @param {unknown} catalog
+ * @returns {{ valid: boolean, errors: string[], perPose: Array<{ id: string | null, valid: boolean, errors: string[] }> }}
+ */
+export function validateUnifiedPoseCatalog(catalog) {
+  const poses = Array.isArray(catalog) ? catalog : catalog?.poses;
+  if (!Array.isArray(poses)) {
+    return { valid: false, errors: ['Catalog must be an array or { poses: [] }'], perPose: [] };
+  }
+  const allErrors = [];
+  const seenPoseIds = new Set();
+  const perPose = poses.map((p, i) => {
+    const res = validatePoseConfig(p);
+    const localErrors = [...res.errors];
+    if (isNonEmptyString(p?.id)) {
+      if (seenPoseIds.has(p.id)) {
+        localErrors.push(`duplicate pose id: ${p.id}`);
+      } else {
+        seenPoseIds.add(p.id);
+      }
+    }
+    localErrors.forEach((e) => allErrors.push(`poses[${i}] (${p?.id || '?'}): ${e}`));
+    return { id: p?.id || null, valid: localErrors.length === 0, errors: localErrors };
+  });
+  return { valid: allErrors.length === 0, errors: allErrors, perPose };
+}
+
+/**
+ * Validates Schema 14.5b — PoseFeedbackState (including optional M4 additive fields).
  * @param {unknown} obj
  * @returns {ValidationResult}
  */
@@ -772,6 +1099,41 @@ export function validatePoseFeedbackState(obj) {
   checkEnumArray(errors, obj.lockedSegmentIds, SEGMENT_IDS, 'lockedSegmentIds');
   if (typeof obj.isPoseLocked !== 'boolean') {
     errors.push('isPoseLocked must be a boolean');
+  }
+
+  if (obj.segmentRenderStates !== undefined) {
+    if (!isPlainObject(obj.segmentRenderStates)) {
+      errors.push('segmentRenderStates must be an object');
+    } else {
+      for (const [k, v] of Object.entries(obj.segmentRenderStates)) {
+        if (!SEGMENT_IDS.includes(k)) {
+          errors.push(`segmentRenderStates.${k} is not a valid segment ID`);
+        } else if (!SEGMENT_RENDER_STATES.includes(v)) {
+          errors.push(`segmentRenderStates.${k} must be one of ${SEGMENT_RENDER_STATES.join('|')}`);
+        }
+      }
+    }
+  }
+  if (obj.occludedSegmentIds !== undefined) {
+    checkEnumArray(errors, obj.occludedSegmentIds, SEGMENT_IDS, 'occludedSegmentIds');
+  }
+  if (obj.fallbackUsedSegments !== undefined) {
+    checkEnumArray(errors, obj.fallbackUsedSegments, SEGMENT_IDS, 'fallbackUsedSegments');
+  }
+  if (obj.legStatus !== undefined && !LEG_STATUSES.includes(obj.legStatus)) {
+    errors.push(`legStatus must be one of ${LEG_STATUSES.join('|')}`);
+  }
+  if (obj.kneeCutJoints !== undefined) {
+    checkStringArray(errors, obj.kneeCutJoints, 'kneeCutJoints');
+  }
+  if (obj.exemptedLegJoints !== undefined) {
+    checkStringArray(errors, obj.exemptedLegJoints, 'exemptedLegJoints');
+  }
+  if (obj.frameScale !== undefined && obj.frameScale !== null && !FRAME_SCALES.includes(obj.frameScale)) {
+    errors.push(`frameScale must be null or one of ${FRAME_SCALES.join('|')}`);
+  }
+  if (obj.postureBase !== undefined && obj.postureBase !== null && !POSTURE_BASES.includes(obj.postureBase)) {
+    errors.push(`postureBase must be null or one of ${POSTURE_BASES.join('|')}`);
   }
 
   return toResult(errors);
@@ -1471,6 +1833,131 @@ export function validateConfig(obj) {
     }
   } else if ('pose' in obj) {
     errors.push('pose must be an object');
+  }
+
+  // M3 & M4 calibrated config sections/keys (checked whenever present)
+  if (isPlainObject(obj.lighting)) {
+    const l = obj.lighting;
+    if (l.faceBlownOutPixelLuma !== undefined && !inRange(l.faceBlownOutPixelLuma, 0, 255)) {
+      errors.push('lighting.faceBlownOutPixelLuma must be in [0, 255]');
+    }
+    if (l.analysisTargetArea !== undefined && (!Number.isInteger(l.analysisTargetArea) || l.analysisTargetArea < 16)) {
+      errors.push('lighting.analysisTargetArea must be an integer >= 16');
+    }
+    if (l.faceSkinPercentile !== undefined && !inRange(l.faceSkinPercentile, 0, 1)) {
+      errors.push('lighting.faceSkinPercentile must be in [0, 1]');
+    }
+    if (l.ceilingBandRatio !== undefined && (!isFiniteNumber(l.ceilingBandRatio) || l.ceilingBandRatio <= 0 || l.ceilingBandRatio > 1)) {
+      errors.push('lighting.ceilingBandRatio must be in (0, 1]');
+    }
+  }
+  if (isPlainObject(obj.geometry)) {
+    const g = obj.geometry;
+    for (const k of ['indoorHorizonPolicy', 'outdoorHorizonPolicy', 'unknownHorizonPolicy']) {
+      if (g[k] !== undefined && !HORIZON_POLICIES.includes(g[k])) {
+        errors.push(`geometry.${k} must be one of ${HORIZON_POLICIES.join('|')}`);
+      }
+    }
+    if (g.indoorSceneSuppressVisual !== undefined && typeof g.indoorSceneSuppressVisual !== 'boolean') {
+      errors.push('geometry.indoorSceneSuppressVisual must be a boolean');
+    }
+  }
+  if (isPlainObject(obj.sceneSegmentation)) {
+    const sc = obj.sceneSegmentation;
+    if (sc.indoorCeilingSuppressEnabled !== undefined && typeof sc.indoorCeilingSuppressEnabled !== 'boolean') {
+      errors.push('sceneSegmentation.indoorCeilingSuppressEnabled must be a boolean');
+    }
+    if (sc.indoorCeilingTopRatio !== undefined && (!isFiniteNumber(sc.indoorCeilingTopRatio) || sc.indoorCeilingTopRatio <= 0 || sc.indoorCeilingTopRatio > 1)) {
+      errors.push('sceneSegmentation.indoorCeilingTopRatio must be in (0, 1]');
+    }
+    if (sc.indoorCeilingMinLuma !== undefined && !inRange(sc.indoorCeilingMinLuma, 0, 255)) {
+      errors.push('sceneSegmentation.indoorCeilingMinLuma must be in [0, 255]');
+    }
+    for (const k of ['indoorCeilingMaxSat', 'indoorCeilingMinBrightFrac']) {
+      if (sc[k] !== undefined && !inRange(sc[k], 0, 1)) {
+        errors.push(`sceneSegmentation.${k} must be in [0, 1]`);
+      }
+    }
+    if (sc.indoorCeilingMaxStd !== undefined && (!isFiniteNumber(sc.indoorCeilingMaxStd) || sc.indoorCeilingMaxStd < 0)) {
+      errors.push('sceneSegmentation.indoorCeilingMaxStd must be a finite number >= 0');
+    }
+  }
+  if (isPlainObject(obj.subjects)) {
+    const s = obj.subjects;
+    if (s.visibilityMode !== undefined && !VISIBILITY_MODES.includes(s.visibilityMode)) {
+      errors.push(`subjects.visibilityMode must be one of ${VISIBILITY_MODES.join('|')}`);
+    }
+    for (const k of ['minJointPresence', 'minLowerBodyPresence', 'minFootPresentPresence', 'poseDuplicateTorsoRatioMax']) {
+      if (s[k] !== undefined && !inRange(s[k], 0, 1)) {
+        errors.push(`subjects.${k} must be in [0, 1]`);
+      }
+    }
+    if (s.outOfFrameMargin !== undefined && (!isFiniteNumber(s.outOfFrameMargin) || s.outOfFrameMargin < 0)) {
+      errors.push('subjects.outOfFrameMargin must be a finite number >= 0');
+    }
+    if (s.postureWeights !== undefined) {
+      if (!isPlainObject(s.postureWeights)) {
+        errors.push('subjects.postureWeights must be an object');
+      } else {
+        for (const [k, v] of Object.entries(s.postureWeights)) {
+          if (!isFiniteNumber(v) || v < 0) {
+            errors.push(`subjects.postureWeights.${k} must be a finite number >= 0`);
+          }
+        }
+      }
+    }
+  }
+  if (isPlainObject(obj.scoring) && obj.scoring.portrait !== undefined) {
+    if (!isPlainObject(obj.scoring.portrait)) {
+      errors.push('scoring.portrait must be an object');
+    } else {
+      const sp = obj.scoring.portrait;
+      if (sp.kneeCutPenalty !== undefined && !inRange(sp.kneeCutPenalty, 0, 1)) {
+        errors.push('scoring.portrait.kneeCutPenalty must be in [0, 1]');
+      }
+      if (sp.exemptLegsOnUpperBodyScales !== undefined) {
+        checkEnumArray(
+          errors,
+          sp.exemptLegsOnUpperBodyScales,
+          FRAME_SCALES,
+          'scoring.portrait.exemptLegsOnUpperBodyScales'
+        );
+      }
+    }
+  }
+  if (isPlainObject(obj.pose)) {
+    const p = obj.pose;
+    if (p.legModel !== undefined && !LEG_MODELS.includes(p.legModel)) {
+      errors.push(`pose.legModel must be one of ${LEG_MODELS.join('|')}`);
+    }
+    if (p.footRef !== undefined) {
+      if (!isPlainObject(p.footRef)) {
+        errors.push('pose.footRef must be an object');
+      } else {
+        if (p.footRef.policy !== undefined && !FOOT_REF_POLICIES.includes(p.footRef.policy)) {
+          errors.push(`pose.footRef.policy must be one of ${FOOT_REF_POLICIES.join('|')}`);
+        }
+        if (p.footRef.preferredOrder !== undefined) {
+          checkEnumArray(errors, p.footRef.preferredOrder, ['foot_index', 'heel', 'ankle'], 'pose.footRef.preferredOrder');
+        }
+      }
+    }
+    if (p.kneeHeightDiff !== undefined) {
+      if (!isPlainObject(p.kneeHeightDiff)) {
+        errors.push('pose.kneeHeightDiff must be an object');
+      } else if (p.kneeHeightDiff.normMethod !== undefined && !KNEE_DIFF_NORM_METHODS.includes(p.kneeHeightDiff.normMethod)) {
+        errors.push(`pose.kneeHeightDiff.normMethod must be one of ${KNEE_DIFF_NORM_METHODS.join('|')}`);
+      }
+    }
+    if (p.occlusion !== undefined && !isPlainObject(p.occlusion)) {
+      errors.push('pose.occlusion must be an object');
+    }
+    if (p.legCrossing !== undefined && !isPlainObject(p.legCrossing)) {
+      errors.push('pose.legCrossing must be an object');
+    }
+    if (p.renderStates !== undefined && !isPlainObject(p.renderStates)) {
+      errors.push('pose.renderStates must be an object');
+    }
   }
 
   return toResult(errors);

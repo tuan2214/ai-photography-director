@@ -4,6 +4,9 @@
  * never emits advice or scores.
  */
 
+import { POSE_LANDMARK_NAMES } from '../contracts/schemas.js';
+import { analyzeLightingAndScene } from './lightingScene.js';
+
 const BT601_R = 0.299;
 const BT601_G = 0.587;
 const BT601_B = 0.114;
@@ -69,7 +72,17 @@ function computeStdDev(values, count, mean) {
  */
 export function analyzeLighting(
   imageData,
-  { faceBoxNorm = null, subjectBoxNorm = null, lightingConfig } = {}
+  {
+    faceBoxNorm = null,
+    subjectBoxNorm = null,
+    lightingConfig,
+    landmarks = null,
+    rawLandmarks = null,
+    mode = 'general',
+    timestampMs = null,
+    geometryConfig = null,
+    sceneConfig = null,
+  } = {}
 ) {
   if (!lightingConfig || typeof lightingConfig !== 'object') {
     throw new TypeError('lightingConfig is required');
@@ -99,10 +112,14 @@ export function analyzeLighting(
     underexposedLuma,
     centerMarginRatio,
     faceBlownOutLuma,
+    faceBlownOutPixelLuma,
     faceBlownOutOverPct,
     faceBlownOutContrastMin,
     shadowLumaThreshold,
   } = lightingConfig;
+  const resolvedFaceBlownPixelLuma = Number.isFinite(faceBlownOutPixelLuma)
+    ? faceBlownOutPixelLuma
+    : overexposedLuma;
 
   const lumaBuf = new Float32Array(totalPixels);
 
@@ -262,7 +279,7 @@ export function analyzeLighting(
           const luma = lumaBuf[rowOffset + x];
           faceValues[fCount] = luma;
           fSum += luma;
-          if (luma >= overexposedLuma) fOverCount += 1;
+          if (luma >= resolvedFaceBlownPixelLuma) fOverCount += 1;
           fCount += 1;
         }
       }
@@ -281,7 +298,7 @@ export function analyzeLighting(
     }
   }
 
-  return {
+  const baseResult = {
     frameMeanLuma,
     overexposedPct,
     underexposedPct,
@@ -296,6 +313,86 @@ export function analyzeLighting(
       bottomContrast,
       centerMeanLuma: bandCenterMeanLuma,
       centerShadowPct: bandCenterShadowPct,
+    },
+  };
+
+  // Attach M3 calibrated lighting/scene fields when full M3 lightingConfig keys are present
+  const hasM3Config =
+    Number.isFinite(lightingConfig.analysisTargetArea) &&
+    Number.isFinite(lightingConfig.faceSkinPercentile) &&
+    Number.isFinite(lightingConfig.ceilingBandRatio);
+  if (!hasM3Config) {
+    return baseResult;
+  }
+
+  const lmSource = rawLandmarks || landmarks;
+  let lmArray = null;
+  if (Array.isArray(lmSource) && lmSource.length >= 33) {
+    lmArray = lmSource.map((pt) =>
+      pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)
+        ? {
+            x: pt.x,
+            y: pt.y,
+            z: Number.isFinite(pt.z) ? pt.z : 0,
+            v: Number.isFinite(pt.v) ? pt.v : Number.isFinite(pt.visibility) ? pt.visibility : 0,
+            p: Number.isFinite(pt.p) ? pt.p : Number.isFinite(pt.presence) ? pt.presence : 0,
+          }
+        : { x: 0, y: 0, z: 0, v: 0, p: 0 }
+    );
+  } else if (lmSource && typeof lmSource === 'object' && !Array.isArray(lmSource)) {
+    const hasAnyKey = POSE_LANDMARK_NAMES.some((n) => lmSource[n]);
+    if (hasAnyKey) {
+      lmArray = POSE_LANDMARK_NAMES.map((name) => {
+        const pt = lmSource[name];
+        return pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)
+          ? {
+              x: pt.x,
+              y: pt.y,
+              z: Number.isFinite(pt.z) ? pt.z : 0,
+              v: Number.isFinite(pt.v) ? pt.v : Number.isFinite(pt.visibility) ? pt.visibility : 0,
+              p: Number.isFinite(pt.p) ? pt.p : Number.isFinite(pt.presence) ? pt.presence : 0,
+            }
+          : { x: 0, y: 0, z: 0, v: 0, p: 0 };
+      });
+    }
+  }
+
+  const m3 = analyzeLightingAndScene(
+    { width, height, data },
+    {
+      lightingConfig,
+      geometryConfig,
+      sceneConfig,
+      landmarks: lmArray,
+      faceBoxNorm,
+      subjectBoxNorm,
+      timestampMs,
+    }
+  );
+
+  // Critical compatibility (tests/lighting.test.js): keep legacy border-center backlitDiff
+  // when in food mode OR when no pose landmarks were provided.
+  const useSubjectBacklit = mode !== 'food' && lmArray !== null;
+  const finalBacklitDiff = useSubjectBacklit ? m3.backlitDiff : baseResult.backlitDiff;
+
+  return {
+    ...baseResult,
+    backlitDiff: finalBacklitDiff,
+    avgLuma: m3.avgLuma,
+    brightestRegion: m3.brightestRegion,
+    lightDirection: m3.lightDirection,
+    lightingTags: m3.lightingTags,
+    isBacklit: m3.isBacklit,
+    greenRatio: m3.greenRatio,
+    edgeDensity: m3.edgeDensity,
+    verticalEdgeRatio: m3.verticalEdgeRatio,
+    sceneCandidates: m3.sceneCandidates,
+    ceilingSuspect: m3.ceilingSuspect,
+    suppressCeilingAsSky: m3.suppressCeilingAsSky,
+    horizonPolicy: m3.horizonPolicy,
+    backlitDiagnostics: {
+      ...m3.backlitDiagnostics,
+      legacyBorderCenterDiff: baseResult.backlitDiff,
     },
   };
 }

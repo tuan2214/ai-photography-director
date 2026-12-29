@@ -5,6 +5,8 @@
  * Zero DOM/browser/Layer 4+ imports.
  */
 
+import { LEG_EXEMPT_KEYS } from '../layer2/poseLandmarksV2.js';
+
 export const SCORE_FACTOR_KEYS = Object.freeze([
   'horizon',
   'lighting',
@@ -92,14 +94,15 @@ function scoreLightingBaseline(perception, config, options = {}) {
 
   // Gentle backlight penalty (scaled via config so blown-out faces always outrank backlight)
   // and completely suppressed when `acceptBacklight` is true.
-  const backlitNorm = options.acceptBacklight
-    ? 0
-    : clamp(
-        ((l.backlitDiff ?? 0) - lc.backlitDiffWarn) /
-          Math.max(lc.backlitDiffBad - lc.backlitDiffWarn, 1e-6),
-        0,
-        1
-      ) * lc.backlightPenaltyScale;
+  const backlitNorm =
+    options.acceptBacklight || l.isBacklit === false
+      ? 0
+      : clamp(
+          ((l.backlitDiff ?? 0) - lc.backlitDiffWarn) /
+            Math.max(lc.backlitDiffBad - lc.backlitDiffWarn, 1e-6),
+          0,
+          1
+        ) * lc.backlightPenaltyScale;
 
   const faceBlownNorm = l.isFaceBlownOut ? 1.0 : 0.0;
   const faceDarkNorm =
@@ -175,10 +178,29 @@ function scoreHeadroomBaseline(perception, config) {
  * @returns {number}
  */
 function scoreJointCutBaseline(perception, config) {
-  const clipped = perception?.subjects?.clippedJoints;
+  const subjects = perception?.subjects;
   const penaltyPerJoint = config.modes?.portrait?.jointCutPenaltyPerJoint;
-  if (!Array.isArray(clipped) || clipped.length === 0 || !Number.isFinite(penaltyPerJoint)) return 1.0;
-  return clamp(1 - clipped.length * penaltyPerJoint, 0, 1);
+  const exemptScales = config.scoring?.portrait?.exemptLegsOnUpperBodyScales;
+  const kneeCutPenalty = config.scoring?.portrait?.kneeCutPenalty;
+  const frameScale = subjects?.frameScale ?? null;
+  const exemptLegs = Array.isArray(exemptScales) && frameScale !== null && exemptScales.includes(frameScale);
+
+  const rawClipped = Array.isArray(subjects?.clippedJoints) ? subjects.clippedJoints : [];
+  const effectiveClipped = exemptLegs
+    ? rawClipped.filter((j) => !LEG_EXEMPT_KEYS.includes(j))
+    : rawClipped;
+  const clippedSet = new Set(effectiveClipped);
+
+  let penalty = 0;
+  if (effectiveClipped.length > 0 && Number.isFinite(penaltyPerJoint)) {
+    penalty += effectiveClipped.length * penaltyPerJoint;
+  }
+  const kneeCut = Array.isArray(subjects?.kneeCutJoints) ? subjects.kneeCutJoints : [];
+  if (kneeCut.length > 0 && Number.isFinite(kneeCutPenalty)) {
+    const extraKneeCuts = kneeCut.filter((j) => !clippedSet.has(j));
+    penalty += extraKneeCuts.length * kneeCutPenalty;
+  }
+  return clamp(1 - penalty, 0, 1);
 }
 
 /**

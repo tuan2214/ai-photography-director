@@ -6,6 +6,8 @@
  * (NO smile/expression scoring).
  */
 
+import { LEG_EXEMPT_KEYS } from '../../layer2/poseLandmarksV2.js';
+
 function clamp(value, min, max) {
   if (value < min) return min;
   if (value > max) return max;
@@ -53,14 +55,15 @@ function scoreLighting(perception, config, options = {}) {
     !l.isFaceBlownOut && Number.isFinite(l.faceMeanLuma) && l.faceMeanLuma < lc.faceDarkMeanMin
       ? clamp((lc.faceDarkMeanMin - l.faceMeanLuma) / Math.max(lc.faceDarkMeanMin, 1e-6), 0, 1)
       : 0;
-  const backlitPenalty = options.acceptBacklight
-    ? 0
-    : clamp(
-        ((l.backlitDiff ?? 0) - lc.backlitDiffWarn) /
-          Math.max(lc.backlitDiffBad - lc.backlitDiffWarn, 1e-6),
-        0,
-        1
-      ) * lc.backlightPenaltyScale;
+  const backlitPenalty =
+    options.acceptBacklight || l.isBacklit === false
+      ? 0
+      : clamp(
+          ((l.backlitDiff ?? 0) - lc.backlitDiffWarn) /
+            Math.max(lc.backlitDiffBad - lc.backlitDiffWarn, 1e-6),
+          0,
+          1
+        ) * lc.backlightPenaltyScale;
 
   const penalty = Math.max(
     overPenalty,
@@ -147,11 +150,27 @@ function directionalFramingMessage(box, targets, fallbackMessage) {
 
 function scoreJointCut(perception, config) {
   const pc = config.modes.portrait;
-  const clipped = perception?.subjects?.clippedJoints;
+  const subjects = perception?.subjects;
+  const exemptScales = config.scoring?.portrait?.exemptLegsOnUpperBodyScales;
+  const kneeCutPenalty = config.scoring?.portrait?.kneeCutPenalty;
+  const frameScale = subjects?.frameScale ?? null;
+  const exemptLegs = Array.isArray(exemptScales) && frameScale !== null && exemptScales.includes(frameScale);
+
+  const rawClipped = Array.isArray(subjects?.clippedJoints) ? subjects.clippedJoints : [];
+  const effectiveClipped = exemptLegs
+    ? rawClipped.filter((j) => !LEG_EXEMPT_KEYS.includes(j))
+    : rawClipped;
+  const clippedSet = new Set(effectiveClipped);
+
   const penaltyPerJoint = pc.jointCutPenaltyPerJoint;
   let penalty = 0;
-  if (Array.isArray(clipped) && clipped.length > 0 && Number.isFinite(penaltyPerJoint)) {
-    penalty += clipped.length * penaltyPerJoint;
+  if (effectiveClipped.length > 0 && Number.isFinite(penaltyPerJoint)) {
+    penalty += effectiveClipped.length * penaltyPerJoint;
+  }
+  const kneeCut = Array.isArray(subjects?.kneeCutJoints) ? subjects.kneeCutJoints : [];
+  if (kneeCut.length > 0 && Number.isFinite(kneeCutPenalty)) {
+    const extraKneeCuts = kneeCut.filter((j) => !clippedSet.has(j));
+    penalty += extraKneeCuts.length * kneeCutPenalty;
   }
   if (isGroupEdgeClipped(perception, config) && Number.isFinite(pc.groupEdgeClipPenalty)) {
     penalty += pc.groupEdgeClipPenalty;
@@ -212,7 +231,7 @@ function lightingGuidance(perception, config, options, priority) {
       priority,
     };
   }
-  if (!options?.acceptBacklight && lc && (l?.backlitDiff ?? 0) > lc.backlitDiffWarn) {
+  if (!options?.acceptBacklight && l?.isBacklit !== false && lc && (l?.backlitDiff ?? 0) > lc.backlitDiffWarn) {
     return {
       key: 'backlight',
       message: 'Đổi góc tránh ngược sáng',

@@ -97,7 +97,7 @@ function cloneSubjects(subjects) {
   for (const [k, pt] of Object.entries(subjects.landmarks2D || {})) {
     clonedLandmarks[k] = { x: pt.x, y: pt.y, v: pt.v };
   }
-  return {
+  const out = {
     personCount: subjects.personCount,
     primaryBoxNorm: subjects.primaryBoxNorm ? { ...subjects.primaryBoxNorm } : null,
     frameScale: subjects.frameScale ?? null,
@@ -107,6 +107,9 @@ function cloneSubjects(subjects) {
     avgVisibility: subjects.avgVisibility,
     landmarks2D: clonedLandmarks,
   };
+  if (Array.isArray(subjects.kneeCutJoints)) out.kneeCutJoints = [...subjects.kneeCutJoints];
+  if (Array.isArray(subjects.exemptedLegJoints)) out.exemptedLegJoints = [...subjects.exemptedLegJoints];
+  return out;
 }
 
 /**
@@ -162,6 +165,9 @@ export class PerceptionPipeline {
       sceneContext: 'general',
       groupEdgeClipped: false,
       primaryPersonBoxNorm: null,
+      rawLandmarks: null,
+      kneeCutJoints: [],
+      exemptedLegJoints: [],
       lastStage: 'cached',
     };
   }
@@ -200,6 +206,15 @@ export class PerceptionPipeline {
       primaryPersonBoxNorm: this.lastDiagnostics.primaryPersonBoxNorm
         ? { ...this.lastDiagnostics.primaryPersonBoxNorm }
         : null,
+      rawLandmarks: this.lastDiagnostics.rawLandmarks
+        ? { ...this.lastDiagnostics.rawLandmarks }
+        : null,
+      kneeCutJoints: Array.isArray(this.lastDiagnostics.kneeCutJoints)
+        ? [...this.lastDiagnostics.kneeCutJoints]
+        : [],
+      exemptedLegJoints: Array.isArray(this.lastDiagnostics.exemptedLegJoints)
+        ? [...this.lastDiagnostics.exemptedLegJoints]
+        : [],
     };
   }
 
@@ -273,6 +288,22 @@ export class PerceptionPipeline {
         }
       }
     }
+
+    if (raw.avgLuma !== undefined) smoothed.avgLuma = raw.avgLuma;
+    if (raw.brightestRegion !== undefined) smoothed.brightestRegion = raw.brightestRegion;
+    if (raw.lightDirection !== undefined) smoothed.lightDirection = raw.lightDirection;
+    if (Array.isArray(raw.lightingTags)) smoothed.lightingTags = [...raw.lightingTags];
+    if (typeof raw.isBacklit === 'boolean') smoothed.isBacklit = raw.isBacklit;
+    if (raw.greenRatio !== undefined) smoothed.greenRatio = raw.greenRatio;
+    if (raw.edgeDensity !== undefined) smoothed.edgeDensity = raw.edgeDensity;
+    if (raw.verticalEdgeRatio !== undefined) smoothed.verticalEdgeRatio = raw.verticalEdgeRatio;
+    if (Array.isArray(raw.sceneCandidates)) smoothed.sceneCandidates = [...raw.sceneCandidates];
+    if (typeof raw.ceilingSuspect === 'boolean') smoothed.ceilingSuspect = raw.ceilingSuspect;
+    if (typeof raw.suppressCeilingAsSky === 'boolean') {
+      smoothed.suppressCeilingAsSky = raw.suppressCeilingAsSky;
+    }
+    if (raw.horizonPolicy !== undefined) smoothed.horizonPolicy = raw.horizonPolicy;
+    if (raw.backlitDiagnostics) smoothed.backlitDiagnostics = { ...raw.backlitDiagnostics };
 
     this.smoothLighting = smoothed;
     return smoothed;
@@ -463,6 +494,8 @@ export class PerceptionPipeline {
       avgVisibility,
       landmarks2D: filteredLandmarks,
     };
+    if (Array.isArray(raw.kneeCutJoints)) stabilized.kneeCutJoints = [...raw.kneeCutJoints];
+    if (Array.isArray(raw.exemptedLegJoints)) stabilized.exemptedLegJoints = [...raw.exemptedLegJoints];
 
     this.lastStableSubjects = cloneSubjects(stabilized);
     this.lastDiagnostics = buildDiag(this.stablePersonCount, 0);
@@ -557,7 +590,27 @@ export class PerceptionPipeline {
       }
     }
 
-    // 2. Geometry (semantic scene segmentation + visual horizon + IMU fallback + steadiness timer)
+    // 2. Lighting (runs before geometry so indoor ceiling/horizon policy can guard sky & table edges)
+    const subjectBoxNorm = mode === 'food' ? (rawDiagnostics?.foodBoxNorm ?? null) : null;
+    const rawLighting = hasValidImageData
+      ? analyzeLighting(imageData, {
+          faceBoxNorm,
+          subjectBoxNorm,
+          lightingConfig: this.config.lighting,
+          landmarks: rawSubjects.landmarks2D,
+          rawLandmarks: rawDiagnostics?.rawLandmarks ?? null,
+          mode,
+          timestampMs,
+          geometryConfig: this.config.geometry,
+          sceneConfig: this.config.sceneSegmentation,
+        })
+      : null;
+
+    // Only forward indoor ceiling/horizon suppression on non-landscape person frames
+    const forwardIndoorPolicy =
+      rawLighting !== null && mode !== 'landscape' && (rawSubjects.personCount ?? 0) > 0;
+
+    // 3. Geometry (semantic scene segmentation + visual horizon + IMU fallback + steadiness timer)
     const aw = frameMeta?.analysisSize?.width;
     const ah = frameMeta?.analysisSize?.height;
     const aspectPx =
@@ -570,11 +623,13 @@ export class PerceptionPipeline {
       timestampMs,
       aspectPx,
       mode,
+      horizonPolicy: forwardIndoorPolicy ? rawLighting.horizonPolicy ?? null : null,
+      suppressCeilingAsSky: forwardIndoorPolicy ? Boolean(rawLighting.suppressCeilingAsSky) : false,
     });
     const geometry = this._smoothGeometry(rawGeometry);
     const sceneDiagnostics = this.geometryTracker.getLastSceneDiagnostics();
 
-    // 2b. Classify unified sceneContext (person+food vs background diner vs solo/group/landscape)
+    // 3b. Classify unified sceneContext (person+food vs background diner vs solo/group/landscape)
     const sceneContext = classifySceneContext({
       personCount: rawSubjects.personCount ?? 0,
       primaryPersonBoxNorm:
@@ -603,22 +658,16 @@ export class PerceptionPipeline {
       };
     }
 
-    // 3. Lighting (receives faceBoxNorm, dish subjectBoxNorm in food mode, and scene ratios)
+    // 4. Finalize smoothed lighting with scene ratios
     let lighting;
-    if (hasValidImageData) {
-      const subjectBoxNorm = mode === 'food' ? (rawDiagnostics?.foodBoxNorm ?? null) : null;
-      const rawLighting = analyzeLighting(imageData, {
-        faceBoxNorm,
-        subjectBoxNorm,
-        lightingConfig: this.config.lighting,
-      });
+    if (rawLighting) {
       lighting = this._smoothLighting(rawLighting, sceneDiagnostics);
     } else {
       lighting = emptyLighting();
       this.smoothLighting = null;
     }
 
-    // 4. Stabilized subjects (preserves food primaryBoxNorm when personCount === 0 in food mode)
+    // 5. Stabilized subjects (preserves food primaryBoxNorm when personCount === 0 in food mode)
     const subjects = this._smoothSubjects(rawSubjects, timestampMs, rawDiagnostics, mode);
 
     return {
