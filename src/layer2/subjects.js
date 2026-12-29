@@ -10,6 +10,16 @@
  * Never computes advice, scores, 3D depth, chair/table detection, or smile judgments.
  */
 
+import {
+  LEG_EXEMPT_KEYS,
+  sanitizeRawLandmarks,
+  deduplicatePosesNms,
+  detectClippedAndKneeCut,
+  inferFrameScaleV2,
+  inferPostureBaseV2,
+  computeScaleAwareVisibilityV2,
+} from './poseLandmarksV2.js';
+
 /** Canonical MediaPipe Pose 33 landmark names (verified against @mediapipe/tasks-vision@1.5.0). */
 export const POSE_LANDMARK_NAMES = Object.freeze([
   'nose',
