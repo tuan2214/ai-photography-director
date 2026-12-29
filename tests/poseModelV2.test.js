@@ -13,10 +13,13 @@ import {
   computeExtendedPoseMetrics,
   detectCrossedAndSwap,
 } from '../src/layer4/poseMetrics.js';
+import { SubjectDetector } from '../src/layer2/subjects.js';
+import { PerceptionPipeline } from '../src/layer2/perceptionPipeline.js';
 import { PoseGuidanceEngine } from '../src/layer4/poseGuidance.js';
 import { portraitMode } from '../src/layer4/modes/portrait.js';
 import {
   validateUnifiedPoseCatalog,
+  validatePerceptionData,
   validatePoseFeedbackState,
 } from '../src/contracts/schemas.js';
 
@@ -320,3 +323,66 @@ test('validateUnifiedPoseCatalog validates rules[] poses and rejects malformed s
     false
   );
 });
+
+test('SubjectDetector + PerceptionPipeline preserve poseConfig and forward M4 rawLandmarks without fallback', () => {
+  const mpPose = makeFullBodyArray({
+    15: { x: 0.56, y: 0.16, z: 0, v: 0.10, p: 0.08 }, // occluded left_wrist
+    25: { x: 0.56, y: 1.08, z: 0, v: 0.04, p: 0.03 }, // out-of-frame left_knee
+    26: { x: 0.44, y: 1.08, z: 0, v: 0.04, p: 0.03 }, // out-of-frame right_knee
+    27: { x: 0.56, y: 1.25, z: 0, v: 0.02, p: 0.02 },
+    28: { x: 0.44, y: 1.25, z: 0, v: 0.02, p: 0.02 },
+    29: { x: 0.56, y: 1.28, z: 0, v: 0.02, p: 0.02 },
+    30: { x: 0.44, y: 1.28, z: 0, v: 0.02, p: 0.02 },
+    31: { x: 0.56, y: 1.30, z: 0, v: 0.02, p: 0.02 },
+    32: { x: 0.44, y: 1.30, z: 0, v: 0.02, p: 0.02 },
+  }).map((pt) => ({ x: pt.x, y: pt.y, z: pt.z, visibility: pt.v, presence: pt.p }));
+
+  const detector = new SubjectDetector(config);
+  assert.ok(detector.poseConfig && detector.poseConfig.footRef, 'SubjectDetector must retain config.pose');
+  detector.status = 'ready';
+  detector.personDetector = {
+    detect: () => ({
+      detections: [
+        { categories: [{ categoryName: 'person', score: 0.92 }], boundingBox: { originX: 90, originY: 40, width: 280, height: 420 } },
+      ],
+    }),
+  };
+  detector.faceDetector = {
+    detect: () => ({
+      detections: [{ categories: [{ score: 0.9 }], boundingBox: { originX: 180, originY: 60, width: 90, height: 110 } }],
+    }),
+  };
+  detector.poseLandmarker = { detectForVideo: () => ({ landmarks: [mpPose] }) };
+  detector.faceLandmarker = { detectForVideo: () => ({ faceLandmarks: [], faceBlendshapes: [] }) };
+
+  const pipeline = new PerceptionPipeline({ config, subjectDetector: detector });
+  const img = { width: 160, height: 90, data: new Uint8ClampedArray(160 * 90 * 4).fill(210) };
+
+  let diag = null;
+  let perception = null;
+  for (let i = 1; i <= 3; i += 1) {
+    perception = pipeline.analyze({
+      frameMeta: {
+        timestampMs: 1700000000000 + i * 500,
+        cameraResetSeq: 0,
+        cameraFacing: 'front',
+        isMirrored: true,
+        analysisSize: { width: 540, height: 720 },
+        imu: { rollDeg: 0, pitchDeg: 5, cameraAngleGroup: 'eye', shakeScore: 0.05 },
+      },
+      imageData: img,
+      imageSource: { width: 480, height: 640 },
+      mode: 'portrait',
+      hasImu: true,
+    });
+    diag = pipeline.getLastDiagnostics();
+    assert.equal(detector.getStatus(), 'ready', `Unexpected fallback: ${detector.getError()}`);
+    assert.equal(detector.getError(), null);
+    assert.equal(validatePerceptionData(perception).valid, true);
+  }
+
+  assert.equal(perception.subjects.personCount, 1);
+  assert.ok(diag && diag.rawLandmarks && diag.rawLandmarks.left_shoulder, 'buildDiag must forward rawLandmarks');
+  assert.equal(pipeline.getLastSceneDiagnostics().skyRatio, 0, 'Indoor white ceiling must not be labeled sky');
+});
+

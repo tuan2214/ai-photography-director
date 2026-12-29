@@ -374,6 +374,15 @@ export class PerceptionPipeline {
       primaryPersonBoxNorm: rawDiagnostics?.primaryPersonBoxNorm
         ? { ...rawDiagnostics.primaryPersonBoxNorm }
         : null,
+      rawLandmarks: rawDiagnostics?.rawLandmarks
+        ? { ...rawDiagnostics.rawLandmarks }
+        : null,
+      kneeCutJoints: Array.isArray(rawDiagnostics?.kneeCutJoints)
+        ? [...rawDiagnostics.kneeCutJoints]
+        : [],
+      exemptedLegJoints: Array.isArray(rawDiagnostics?.exemptedLegJoints)
+        ? [...rawDiagnostics.exemptedLegJoints]
+        : [],
       lastStage: stage ?? 'cached',
     });
 

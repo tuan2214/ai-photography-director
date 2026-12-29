@@ -1536,6 +1536,7 @@ export class SubjectDetector {
       throw new TypeError('config.subjects is required');
     }
     this.subjectsConfig = config.subjects;
+    this.poseConfig = config.pose && typeof config.pose === 'object' ? config.pose : null;
     /** @type {'idle' | 'loading' | 'ready' | 'fallback'} */
     this.status = 'idle';
     /** @type {string | null} */
@@ -2047,7 +2048,8 @@ export class SubjectDetector {
         this._cachedFaceBlendList = [];
       }
 
-      const useM4Config = typeof s.visibilityMode === 'string' && this.poseConfig !== null;
+      const useM4Config =
+        typeof s.visibilityMode === 'string' && Boolean(this.poseConfig?.footRef);
       const poseListHasPresence =
         useM4Config &&
         this._cachedPoseList.some(
