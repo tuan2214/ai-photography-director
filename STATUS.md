@@ -1,9 +1,9 @@
 # Trạng thái dự án — AI Photography Director (Web PWA)
 
-Cập nhật lần cuối: `2026-12-27` (Wave 3 — Máy A)  
+Cập nhật lần cuối: `2026-12-29` (Hiệu chuẩn 5482/5483 — Máy A)  
 Nhánh đang làm việc (Máy A): `feat/core-camera-and-algorithms` (PR #6 OPEN → `feat/pwa-and-capture-viec-9-10`; PR #1–#6 OPEN, `main` giữ nguyên)  
 Bản deploy HTTPS (production): https://ai-photography-director.pages.dev  
-Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (Wave 2 Iter 2: https://a986cf32.ai-photography-director.pages.dev; Wave 2 Iter 1: https://3510383e.ai-photography-director.pages.dev)
+Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (mới nhất `85f9db2`: https://e314859f.ai-photography-director.pages.dev; trước đó `1ec3459`: https://b1ffca8f.ai-photography-director.pages.dev)
 
 ## 1. Tầng 1 (Việc 1 → 10) — Đã xong
 
@@ -35,15 +35,16 @@ Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography
 | Đầu cắm tích hợp | `src/core/createDirectorCore.js` | **Đã xong (Wave 3)** | Forward `hasImu` & `isSunsetScene`, xuất `visualGuides` trong `buildSnapshot()` và `onRenderFrame({ visualGuides })` |
 | Điểm vào mỏng | `src/main.js` | **Đã xong (Wave 3)** | Không sửa `src/style.css` (`2.50 kB` minified); vẽ live double-stroke guides trực tiếp trên `<canvas>`, ẩn `#debug-panel` mặc định với nút `#debug-btn`, thêm pill trạng thái 1 dòng trên cùng, đổi nhãn `"Urban"` → **`"Rối nhà/cột"`** + dòng `Cảnh`/`Bối cảnh`/`Food` |
 | Phòng lab hiệu chuẩn Drive | `tools/perception-lab/{drive-manifest.json,run-drive-sim.mjs}` | **Đã xong (Wave 3)** | Theo dõi tăng dần thư mục Google Drive `Dữ l` (`10XVtRrOV0oX8UsZl-_xEdsy2xF5f83oe`), **chỉ hiệu chuẩn nhận dạng Tầng 2 (`perception_only_no_aesthetic_layout`)** — pre-seed 10 ảnh đã kiểm chứng; 3 agent (`drive-perception-scout`, `perception-tuner`, `perception-verifier`) + skill `drive-perception-calibration` |
-| Unit Tests & Giả lập Chrome | `tests/*.test.js` (`npm test`) | **Đã xong (Wave 3)** | 10 bộ test (**93/93 pass**, 0 fail, 0 skipped), `DAG AUDIT: violations=0`, `CONFIG AUDIT: 322/322 used`, đã giả lập headless Chrome + MediaPipe thật trên 14 ảnh thực tế (BEFORE vs AFTER) |
+| Unit Tests & Giả lập Chrome | `tests/*.test.js` (`npm test`) | **Đã xong (5482/5483)** | 12 bộ test (**106/106 pass**, 0 fail, 0 skipped), `DAG AUDIT: violations=0`, `public/config.json` **489 leaf keys**, `vite build` 1.01s |
+| Hiệu chuẩn 5482/5483 (M3 & M4) | `src/layer2/{lightingScene,poseLandmarksV2,lighting,sceneSegmenter,geometry,perceptionPipeline,subjects}.js`, `src/layer3/scorer.js`, `src/layer4/{modes/portrait,poseMetrics,poseGuidance}.js`, `src/contracts/schemas.js` | **Đã push (`85f9db2`)** | Nhận diện ngược sáng & nguồn sáng, chặn trần trắng trong nhà (`skyRatio=0`), đường chân trời IMU trong nhà, cổng `presence`, NMS chống trùng người, miễn trừ chân `half_body`/`close_up`, bắt `kneeCut`, `fallbackRule` khi che tay, mô hình chân 2 đoạn `hip_knee_foot_ref` (lưu ý: `isRearFacingCalibrated: false`, `enableBehindHeadHeuristic: false`, mới hiệu chuẩn nhóm góc `eye`) |
 
-## 3. Phạm vi Máy B — Đã đẩy nhánh `feat/ui-ux-svg-and-training` (`c881f72`, chưa merge)
+## 3. Phạm vi Máy B — Đã đẩy nhánh `feat/ui-ux-svg-and-training` (`3b6d634`, chưa merge)
 
 | Hạng mục | Tệp phía Máy B | Trạng thái | Ghi chú quan trọng |
 | --- | --- | --- | --- |
-| Tầng 5 UI/UX & Double-Stroke Canvas | `src/layer5/*`, `public/ui.config.json`, `src/style.css`, `src/main.js` | **Đã đẩy nhánh Máy B** | `resolveGuidanceArrowDirection` khớp `key: 'framing'` của Máy A |
-| 8 SVG dáng mẫu kiểu Huawei | `public/assets/poses/*.svg`, `public/poses.config.json` | **Đã đẩy nhánh Máy B** | Dùng `left_arm_raise_deg` (không phải `shoulder_tilt_deg`); cả 10 luật đã được Máy A hỗ trợ & test |
-| Tầng 6 Blind Test & ONNX Scorer | `src/layer6/*`, `training/*` | **Cần sửa hợp đồng trước khi merge** | **Lệch chữ ký `onnxScorerAdapter.js`:** `defaultFallbackScorer({ factors, weights })` trả `total: 0` khi `EvaluationEngine` gọi `scorerFn({ perception, frameMeta, modeSpec, config, options })` — xem chi tiết trong `SESSION_HANDOVER.md` |
-| Icon PWA chuẩn PNG & SW v2 | `public/icon-192.png`, `public/icon-512.png`, `manifest.webmanifest`, `index.html`, `sw.js` | **Đã đẩy nhánh Máy B** | Máy A không chạm các file này |
+| Tầng 5 UI/UX & Double-Stroke Canvas | `src/layer5/*`, `public/ui.config.json`, `src/style.css`, `src/main.js` | **Đã đẩy (`3b6d634`)** | Đã hỗ trợ vẽ nét đứt `occludedSegmentIds`, render `visualGuides` Wave 3, status pill gọn & debug panel gập mở |
+| 8+ SVG dáng mẫu kiểu Huawei | `public/assets/poses/*.svg`, `public/poses.config.json` | **Đã đẩy (`3b6d634`)** | Đã thêm SVG tay sau đầu & bắt chéo chân cầu thang; còn bước nâng cấp `poseDrawer.js` + `poses.config.json` dùng `rules[]` |
+| Tầng 6 Blind Test & ONNX Scorer | `src/layer6/*`, `training/*` | **Đã sửa hợp đồng (`61ecb28`)** | Đã khớp chữ ký `scorerFn` của `EvaluationEngine` trong `onnxScorerAdapter.js`; cần test ghép 2 nhánh |
+| Icon PWA chuẩn PNG & SW v2 | `public/icon-192.png`, `public/icon-512.png`, `manifest.webmanifest`, `index.html`, `sw.js` | **Đã đẩy (`7fc4677`)** | Đã cache MediaPipe WASM & model trong `sw.js` |
 | Chép lời video bằng Whisper | `public/rules/video-rules.json` | **Chờ tích hợp dữ liệu** | Bổ sung luật từ 5–10 video |
-| Kiểm thử thiết bị thật | Webcam laptop, iPhone Safari, Action Cam USB-C | **Cần test ghép 2 nhánh** | Kiểm chứng single-ISP flip, rút/cắm USB-C, đồ ăn, phong cảnh & chụp nhóm trước khi merge `main` |
+| Kiểm thử thiết bị thật | Webcam laptop, iPhone Safari, Action Cam USB-C | **Sẵn sàng test preview Máy A** | Preview HTTPS đã có `85f9db2`; cần test ghép 2 nhánh trước khi merge `main` |

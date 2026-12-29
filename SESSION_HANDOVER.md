@@ -1,23 +1,21 @@
 # Bàn giao phiên làm việc (SESSION_HANDOVER.md)
 
-Cập nhật lần cuối: `2026-12-27` (Wave 3 — Máy A)  
-Nhánh Máy A (đang mở PR #6): `feat/core-camera-and-algorithms`  
+Cập nhật lần cuối: `2026-12-29` (Hiệu chuẩn 5482/5483 — Máy A)  
+Nhánh Máy A (đang mở PR #6): `feat/core-camera-and-algorithms` (`85f9db2`)  
 Nhánh PR mục tiêu: `feat/pwa-and-capture-viec-9-10`  
-Nhánh Máy B trên GitHub (chưa merge): `feat/ui-ux-svg-and-training` (`c881f72`)  
+Nhánh Máy B trên GitHub (chưa merge): `feat/ui-ux-svg-and-training` (`3b6d634`)  
 Bản deploy HTTPS (production): https://ai-photography-director.pages.dev  
-Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (Wave 2 Iter 2: https://a986cf32.ai-photography-director.pages.dev; Wave 2 Iter 1: https://3510383e.ai-photography-director.pages.dev)  
+Bản preview nhánh Máy A: https://feat-core-camera-and-algorit.ai-photography-director.pages.dev (mới nhất `85f9db2`: https://e314859f.ai-photography-director.pages.dev; trước đó `1ec3459`: https://b1ffca8f.ai-photography-director.pages.dev)  
 Thư mục Google Drive `Dữ l` (**CHỈ hiệu chuẩn nhận dạng Tầng 2 — tuyệt đối KHÔNG train bố cục thẩm mỹ**): `https://drive.google.com/drive/folders/10XVtRrOV0oX8UsZl-_xEdsy2xF5f83oe`
 
 ---
 
 ## 0. CẢNH BÁO LỆCH HỢP ĐỒNG CẦN MÁY B SỬA TRƯỚC KHI MERGE
 
-> **QUAN TRỌNG — `src/layer6/onnxScorerAdapter.js` (trên nhánh Máy B `feat/ui-ux-svg-and-training` @ `c881f72`)**
+> **ĐÃ SỬA Ở NHÁNH MÁY B (`61ecb28` trên `feat/ui-ux-svg-and-training` — cần test lại khi ghép 2 nhánh):**
 >
-> - `src/layer6/onnxScorerAdapter.js` (dòng 19–35, được gọi `fallbackScorer(params)` ở dòng 55) định nghĩa `defaultFallbackScorer({ factors = {}, weights = {} } = {})`.
-> - Trong khi đó, `EvaluationEngine` của Máy A (`src/layer3/evaluationEngine.js:79-85`) gọi `scorerFn({ perception, frameMeta, modeSpec, config, options })`.
-> - Nếu cắm thẳng `createOnnxScorerAdapter()` vào `createDirectorCore({ scorerFn })`, `factors` và `weights` đều là `undefined`, khiến `defaultFallbackScorer` trả về **`total: 0`** (`totalWeight === 0`) và làm hỏng hoàn toàn chấm điểm / `frameReady`!
-> - **Cách khắc phục phía Máy B:** Sửa `onnxScorerAdapter.js` để `fallbackScorer` (và wrapper ONNX) nhận đúng chữ ký `{ perception, frameMeta, modeSpec, config, options }` — hoặc bọc `computeScores` từ `src/layer3/scorer.js` làm fallback — trước khi merge với `feat/core-camera-and-algorithms`.
+> - Trước đó ở `c881f72`, `src/layer6/onnxScorerAdapter.js` dùng `defaultFallbackScorer({ factors, weights })` lệch với chữ ký `scorerFn({ perception, frameMeta, modeSpec, config, options })` của `EvaluationEngine` (`src/layer3/evaluationEngine.js:79-85`).
+> - Máy B đã đẩy commit `61ecb28 fix(layer6): match EvaluationEngine scorerFn signature in onnxScorerAdapter` — cần test tích hợp khi ghép `feat/ui-ux-svg-and-training` với `feat/core-camera-and-algorithms`.
 
 ---
 
